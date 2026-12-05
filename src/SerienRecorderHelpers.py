@@ -50,9 +50,9 @@ def toStr(s):
 	return s
 
 def findZeroBitsOffsets(n):
-	maxBitLenght = 16
-	binary_str = bin(n)[2:].zfill(maxBitLenght)
-	zero_bit_indices = [str(maxBitLenght - i) for i in range(len(binary_str)) if binary_str[i] == '0']
+	maxBitLength = 16
+	binary_str = bin(n)[2:].zfill(maxBitLength)
+	zero_bit_indices = [str(maxBitLength - i) for i in range(len(binary_str)) if binary_str[i] == '0']
 	return zero_bit_indices
 
 def doReplaces(txt):
@@ -172,16 +172,24 @@ def getChangedSeriesNames(markers):
 	from .SerienRecorderSeriesServer import SeriesServer
 	series = SeriesServer().getSeriesNamesAndInfoByWLID(IDs)
 
+	# Build the lookup table once instead of scanning all series for every marker
+	seriesByID = {}
+	try:
+		for serie in series:
+			seriesByID.setdefault(str(serie['id']), serie)
+	except (KeyError, TypeError):
+		pass
+
 	result = {}
 	for marker in markers:
 		try:
 			(markerID, name, info, wlID, fsID) = marker
-			for serie in series:
-				if str(wlID) == str(serie['id']):
-					if name != serie['name'] or info != serie['info'] or fsID != serie['fs_id']:
-						result[str(wlID)] = dict( old_name = name, new_name = serie['name'], old_info = info, new_info = serie['info'], old_fsID = fsID, new_fsID = serie['fs_id'] )
-					break
-		except:
+			serie = seriesByID.get(str(wlID))
+			if serie is None:
+				continue
+			if name != serie['name'] or info != serie['info'] or fsID != serie['fs_id']:
+				result[str(wlID)] = dict( old_name = name, new_name = serie['name'], old_info = info, new_info = serie['info'], old_fsID = fsID, new_fsID = serie['fs_id'] )
+		except Exception:
 			continue
 	return result
 
@@ -439,19 +447,15 @@ class TimeHelpers:
 		else:
 			sign = ''
 
-		if sys.version_info < (2, 7):
-			def tts(timedelta):
-				return (timedelta.microseconds + 0.0 + (timedelta.seconds + timedelta.days * 24 * 3600) * 10 ** 6) / 10 ** 6
-			tdstr_s = '{0}{1:}:{2:02d}'
+		# timedelta.total_seconds() is only available since Python 2.7
+		if hasattr(td, "total_seconds"):
+			seconds = td.total_seconds()
 		else:
-			def tts(timedelta):
-				return timedelta.total_seconds()
-			tdstr_s = '{}{:}:{:02d}'
+			seconds = (td.microseconds + 0.0 + (td.seconds + td.days * 24 * 3600) * 10 ** 6) / 10 ** 6
 
-		tdhours, rem = divmod(tts(td), 3600)
+		tdhours, rem = divmod(seconds, 3600)
 		tdminutes, rem = divmod(rem, 60)
-		tdstr = tdstr_s.format(sign, int(tdhours), int(tdminutes))
-		return tdstr
+		return '{}{:}:{:02d}'.format(sign, int(tdhours), int(tdminutes))
 
 # ----------------------------------------------------------------------------------------------------------------------
 #
@@ -898,18 +902,16 @@ class PiconLoader:
 
 	@staticmethod
 	def findPicon(piconName, isPiconByServiceRef):
-		pngname = "%s%s.png" % (config.plugins.serienRec.piconPath.value, piconName)
-		print("[SerienRecorder] PiconLoader::findPicon: [%s]" % pngname)
+		piconPath = config.plugins.serienRec.piconPath.value
+		pngname = "%s%s.png" % (piconPath, piconName)
 		if not fileExists(pngname):
 			if isPiconByServiceRef and pngname.startswith("4097_"):
 				# Try to find with DVB reftype
 				pngname = pngname.replace("4097_", "1_")
-				print("[SerienRecorder] PiconLoader::findPicon: [%s] (DVB)" % pngname)
 			elif not isPiconByServiceRef:
 				# Try to normalize the name
 				normalizedPiconName = piconName.replace(" ", "").lower()
-				pngname = "%s%s.png" % (config.plugins.serienRec.piconPath.value, normalizedPiconName)
-				print("[SerienRecorder] PiconLoader::findPicon: [%s] (normalized)" % pngname)
+				pngname = "%s%s.png" % (piconPath, normalizedPiconName)
 			if not fileExists(pngname):
 				pngname = ""
 		return pngname

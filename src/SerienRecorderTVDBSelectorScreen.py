@@ -18,6 +18,23 @@ from .SerienRecorderHelpers import PicLoader, toStr
 
 import os
 
+coverPixmaps = {}
+
+def getCoverPixmap(path, width, height):
+	# buildList() is called for every redraw of the list - decoding the cover again and again is slow
+	key = (path, width, height)
+	pixmap = coverPixmaps.get(key)
+	if pixmap is None:
+		if len(coverPixmaps) >= 40:
+			coverPixmaps.clear()
+		picloader = PicLoader(width, height)
+		try:
+			pixmap = picloader.load(path)
+		finally:
+			picloader.destroy()
+		coverPixmaps[key] = pixmap
+	return pixmap
+
 class TVDBSelectorScreen(Screen):
 	DESKTOP_WIDTH  = getDesktop(0).size().width()
 	DESKTOP_HEIGHT = getDesktop(0).size().height()
@@ -110,7 +127,7 @@ class TVDBSelectorScreen(Screen):
 		from twisted.web import client
 		from .SerienRecorderHelpers import toBinary
 
-		path = self._tempDir + str(searchResult['tvdb_id']) + '.jpg'
+		path = self.getCoverPath(searchResult)
 		print("[SerienRecorder] Temp cover path = " + path)
 		if not fileExists(path):
 			print("[SerienRecorder] Downloading cover %s => %s" % (searchResult['thumbnail'], path))
@@ -166,15 +183,16 @@ class TVDBSelectorScreen(Screen):
 
 	def menu(self):
 		menu_list = [("TVDB-ID eingeben", "enter_tvdb_id"), ("Cover aktualisieren", "reload_cover")]
-		if self._series_list[self._selected_index].serien_alias and len(self._series_list[self._selected_index].serien_alias) > 0:
+		series = self._series_list[self._selected_index]
+		if series.serien_alias and len(series.serien_alias) > 0:
 			menu_list.append(("Mit Aliasnamen suchen", "search_with_alias"))
 
 		matches = [" - ", ": "]
-		if any([x in self._series_list[self._selected_index].serien_name for x in matches]):
-			if " - " in self._series_list[self._selected_index].serien_name:
-				menu_list.append(("Nach '%s' suchen" % self._series_list[self._selected_index].serien_name[0:self._series_list[self._selected_index].serien_name.find(" - ")], "search_substring"))
+		if any([x in series.serien_name for x in matches]):
+			if " - " in series.serien_name:
+				menu_list.append(("Nach '%s' suchen" % series.serien_name[0:series.serien_name.find(" - ")], "search_substring"))
 			else:
-				menu_list.append(("Nach '%s' suchen" % self._series_list[self._selected_index].serien_name[0:self._series_list[self._selected_index].serien_name.find(": ")], "search_substring"))
+				menu_list.append(("Nach '%s' suchen" % series.serien_name[0:series.serien_name.find(": ")], "search_substring"))
 
 		from Screens.ChoiceBox import ChoiceBox
 		self.session.openWithCallback(self.menuCallback, ChoiceBox, title=self._searchTerm, list=menu_list)
@@ -182,25 +200,26 @@ class TVDBSelectorScreen(Screen):
 	def menuCallback(self, ret):
 		ret = ret and ret[1]
 		if ret:
+			series = self._series_list[self._selected_index]
 			if ret == "enter_tvdb_id":
 				self.enterTVDBID()
-			if ret == "reload_cover":
+			elif ret == "reload_cover":
 				from .SerienRecorder import getCover
-				getCover(self._parent, self._series_list[self._selected_index].serien_name, self._series_list[self._selected_index].serien_fsid, False, True)
+				getCover(self._parent, series.serien_name, series.serien_fsid, False, True)
 				self.close()
-			if ret == "search_with_alias":
+			elif ret == "search_with_alias":
 				# If there are more than one alias they are separated by slashes
 				# We will use the first alias only
-				aliases = self._series_list[self._selected_index].serien_alias.split("/")
+				aliases = series.serien_alias.split("/")
 				searchTerm = aliases[0]
 				if searchTerm == self._searchTerm:
-					searchTerm = self._series_list[self._selected_index].serien_name
+					searchTerm = series.serien_name
 				self.doSearch(searchTerm)
-			if ret == "search_substring":
-				if " - " in self._series_list[self._selected_index].serien_name:
-					searchTerm = self._series_list[self._selected_index].serien_name[0:self._series_list[self._selected_index].serien_name.find(" - ")]
+			elif ret == "search_substring":
+				if " - " in series.serien_name:
+					searchTerm = series.serien_name[0:series.serien_name.find(" - ")]
 				else:
-					searchTerm = self._series_list[self._selected_index].serien_name[0:self._series_list[self._selected_index].serien_name.find(": ")]
+					searchTerm = series.serien_name[0:series.serien_name.find(": ")]
 				self.doSearch(searchTerm)
 
 	def enterTVDBID(self):
@@ -268,10 +287,7 @@ class TVDBIDSelectorList(GUIComponent, object):
 		# First column
 		x, y, w, h = (5, 5, 120, 176)
 		if fileExists(path):
-			picloader = PicLoader(w, h)
-			image = picloader.load(path)
-			res.append((eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, x, y, w, h, image))
-			picloader.destroy()
+			res.append((eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, x, y, w, h, getCoverPixmap(path, w, h)))
 		else:
 			res.append((eListboxPythonMultiContent.TYPE_TEXT, x, y, w, h, 0, RT_HALIGN_CENTER | RT_VALIGN_CENTER, "Ladefehler"))
 

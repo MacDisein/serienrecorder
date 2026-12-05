@@ -1,7 +1,7 @@
 # coding=utf-8
 
 # This file contains the SerienRecoder Series Planner
-import time, datetime
+import time, datetime, re
 import NavigationInstance
 
 from Components.config import config
@@ -14,6 +14,9 @@ from . import SerienRecorder
 from .SerienRecorderLogWriter import SRLogger
 from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderHelpers import STBHelpers, TimeHelpers, getDirname
+
+# Compiled once at import time - it must not be compiled again for every timer that is updated
+EPG_TITLE_REGEX = re.compile(r"\(\d+\):(.*)", re.IGNORECASE)
 
 class serienRecTimer:
 	def __init__(self):
@@ -30,9 +33,17 @@ class serienRecTimer:
 		self.konflikt = ""
 		self.enableDirectoryCreation = False
 		self.channelList = STBHelpers.buildSTBChannelList()
+		# STBHelpers.getChannelByRef scans the complete channel list on every call - build a lookup table once instead
+		self.channelNames = {}
+		for (channelName, channelRef) in self.channelList:
+			self.channelNames.setdefault(channelRef, channelName)
 
 	def setTempDB(self, database):
 		self.tempDB = database
+
+	def getChannelName(self, stbRef):
+		# Same result as STBHelpers.getChannelByRef, but without scanning the whole channel list
+		return self.channelNames.get(stbRef)
 
 	def getCounts(self):
 		return self.countTimer, self.countTimerUpdate, self.countNotActiveTimer, self.countTimerFromWishlist, self.countBoxOnlyTimer, self.messageList
@@ -83,7 +94,7 @@ class serienRecTimer:
 
 				recordHandler = NavigationInstance.instance.RecordTimer
 				(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
-				channelName = STBHelpers.getChannelByRef(self.channelList, stbRef)
+				channelName = self.getChannelName(stbRef)
 				try:
 					serien_altname = self.database.getMarkerTimerName(serien_fsid)
 
@@ -245,7 +256,7 @@ class serienRecTimer:
 							NavigationInstance.instance.RecordTimer.timeChanged(timer)
 							updateEndTime = True
 						else:
-							# Reset start_unixtime to timer start time to keep database and timer in sync if start time changed lesser than 30 seconds
+							# Reset end_unixtime to timer end time to keep database and timer in sync if end time changed lesser than 30 seconds
 							end_unixtime = timer.end
 
 					# Timername
@@ -351,13 +362,7 @@ class serienRecTimer:
 			# Setze deaktivierten Timer
 			if not TimerDone:
 				print("[SerienRecorder] Timer not created: Try to create deactivated timer")
-				if str(episode).isdigit():
-					if int(episode) == 0:
-						transmissionsForTimer = self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode, title)
-					else:
-						transmissionsForTimer = self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode)
-				else:
-					transmissionsForTimer = self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode)
+				transmissionsForTimer = self.getTransmissionsForTimer(serien_fsid, staffel, episode, title)
 
 				for transmissionForTimer in transmissionsForTimer:
 					(current_time, future_time, serien_name, serien_wlid, serien_fsid, markerType, staffel, episode, check_SeasonEpisode, title, label_serie,
@@ -430,13 +435,7 @@ class serienRecTimer:
 		self.konflikt = ""
 
 		TimerDone = False
-		if str(episode).isdigit():
-			if int(episode) == 0:
-				transmissionsForTimer = self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode, title)
-			else:
-				transmissionsForTimer = self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode)
-		else:
-			transmissionsForTimer = self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode)
+		transmissionsForTimer = self.getTransmissionsForTimer(serien_fsid, staffel, episode, title)
 
 		self.tempDB.beginTransaction()
 		for transmissionForTimer in transmissionsForTimer:
@@ -521,7 +520,7 @@ class serienRecTimer:
 				weekday = transmissionDate.weekday()
 				print("    Serie = %s, Datum = %s, Wochentag = %s" % (label_serie, time.strftime("%d.%m.%Y - %H:%M", time.localtime(int(timer_start_unixtime))),weekday))
 				# SRLogger.writeLog("   Serie = %s, Datum = %s, Wochentag = %s" % (label_serie, time.strftime("%d.%m.%Y - %H:%M", time.localtime(int(timer_start_unixtime))), weekday), True)
-				if excludedWeekdays & (1 << weekday) != 0:
+				if (excludedWeekdays & (1 << weekday)) != 0:
 					SRLogger.writeLogFilter("timeRange", "' %s ' - Wochentag auf der Ausnahmeliste → ' %s '" % (label_serie, transmissionDate.strftime('%A')))
 					TimerDone = True
 					continue
@@ -532,14 +531,17 @@ class serienRecTimer:
 				splitedSeasonEpisodeList, splitedTitleList, useTitles = self.splitEvent(episode, staffel, title)
 
 				alreadyExistsCount = 0
+				useBouquetCheck = config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value
+				if useBouquetCheck:
+					# Die Sender-Zuordnung ändert sich innerhalb der Schleife nicht - nur einmal aus der Datenbank lesen
+					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
 				for idx, entry in enumerate(splitedSeasonEpisodeList):
 					splitedTitle = None
 					if useTitles:
 						splitedTitle = splitedTitleList[idx]
 
 					alreadyExists = False
-					if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-						(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
+					if useBouquetCheck:
 						(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(entry[1], serien_fsid, entry[0], splitedTitle)
 						if count_manually >= 1 or (count_primary_bouquet >= 1 or (secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
 							alreadyExists = True
@@ -682,43 +684,34 @@ class serienRecTimer:
 		print("[SerienRecorder] doSearch: TimerDone = [%s]" % str(TimerDone))
 		return TimerDone
 
+	def getTransmissionsForTimer(self, serien_fsid, staffel, episode, title):
+		return self.tempDB.getTransmissionsToCreateTimer(serien_fsid, staffel, episode, self.getEpisodeTitle(episode, title))
+
+	@staticmethod
+	def getEpisodeTitle(episode, title):
+		# Spezials (Episode 0) werden über den Titel unterschieden, alle anderen Folgen nur über Staffel/Episode
+		if str(episode).isdigit() and int(episode) == 0:
+			return title
+		return None
+
 	def countEpisode(self, check_SeasonEpisode, dirname, episode, serien_fsid, serien_name, season, title):
 		print("[SerienRecorder] countEpisode: %s (%s) S%sE%s - %s" % (serien_name, serien_fsid, str(season), str(episode), title))
 		bereits_vorhanden_HDD = 0
-		if str(episode).isdigit():
-			if int(episode) == 0:
-				bereits_vorhanden = self.database.getNumberOfTimers(serien_fsid, season, episode, title, True)
-				if config.plugins.serienRec.sucheAufnahme.value:
-					bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, check_SeasonEpisode, serien_name, False, title)
-			else:
-				bereits_vorhanden = self.database.getNumberOfTimers(serien_fsid, season, episode, None, True)
-				if config.plugins.serienRec.sucheAufnahme.value:
-					bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, check_SeasonEpisode, serien_name, False)
-		else:
-			bereits_vorhanden = self.database.getNumberOfTimers(serien_fsid, season, episode, None, True)
-			if config.plugins.serienRec.sucheAufnahme.value:
-				bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, check_SeasonEpisode, serien_name, False)
+		episodeTitle = self.getEpisodeTitle(episode, title)
+		bereits_vorhanden = self.database.getNumberOfTimers(serien_fsid, season, episode, episodeTitle, True)
+		if config.plugins.serienRec.sucheAufnahme.value:
+			bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, check_SeasonEpisode, serien_name, False, episodeTitle)
 		print("[SerienRecorder] countEpisode: %d/%d" % (bereits_vorhanden, bereits_vorhanden_HDD))
 		return bereits_vorhanden, bereits_vorhanden_HDD
 
 	def countEpisodeByBouquet(self, episode, serien_fsid, season, title):
-		if str(episode).isdigit():
-			if int(episode) == 0:
-				(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.database.getNumberOfTimersByBouquet(serien_fsid, season, episode, title)
-			else:
-				(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.database.getNumberOfTimersByBouquet(serien_fsid, season, episode)
-		else:
-			(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.database.getNumberOfTimersByBouquet(serien_fsid, season, episode)
+		episodeTitle = self.getEpisodeTitle(episode, title)
+		(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.database.getNumberOfTimersByBouquet(serien_fsid, season, episode, episodeTitle)
 		return count_manually, count_primary_bouquet, count_secondary_bouquet
 
 	def removeTransmission(self, episode, serien_fsid, season, timer_start_unixtime, timer_stbRef, title):
-		if str(episode).isdigit():
-			if int(episode) == 0:
-				self.tempDB.removeTransmission(serien_fsid, season, episode, title, timer_start_unixtime, timer_stbRef)
-			else:
-				self.tempDB.removeTransmission(serien_fsid, season, episode, None, timer_start_unixtime, timer_stbRef)
-		else:
-			self.tempDB.removeTransmission(serien_fsid, season, episode, None, timer_start_unixtime, timer_stbRef)
+		episodeTitle = self.getEpisodeTitle(episode, title)
+		self.tempDB.removeTransmission(serien_fsid, season, episode, episodeTitle, timer_start_unixtime, timer_stbRef)
 
 	def doTimer(self, current_time, future_time, title, season, episode, label_serie, start_unixtime, end_unixtime,
 	            stbRef, serien_name, serien_wlid, serien_fsid, markerType, webChannel, stbChannel, optionalText='',
@@ -801,7 +794,9 @@ class serienRecTimer:
 				else:
 					SRLogger.writeLog("' %s ' - Timer wurde angelegt%s → [%s] - [%s] %s @ %s" % (label_serie, optionalText, show_start, show_end, timer_name, stbChannel), True)
 					# Event-Programmierung verarbeiten
-					if (config.plugins.serienRec.splitEventTimer.value == "1" or (config.plugins.serienRec.splitEventTimer.value == "2" and config.plugins.serienRec.addSingleTimersForEvent.value == "1")) and '/' in str(episode):
+					splitEventTimerConfig = config.plugins.serienRec.splitEventTimer.value
+					addSingleTimersForEvent = config.plugins.serienRec.addSingleTimersForEvent.value
+					if (splitEventTimerConfig == "1" or (splitEventTimerConfig == "2" and addSingleTimersForEvent == "1")) and '/' in str(episode):
 						splitedSeasonEpisodeList, splitedTitleList, useTitles = self.splitEvent(episode, season, title)
 						for idx, entry in enumerate(splitedSeasonEpisodeList):
 							splitedTitle = None
@@ -868,7 +863,7 @@ class serienRecTimer:
 
 	def addTimerToDB(self, serien_name, serien_wlid, serien_fsid, staffel, episode, title, start_time, stbRef, webChannel, eit, addToDatabase, TimerAktiviert=True):
 		seasonEpisodeString = "S%sE%s" % (str(staffel).zfill(2), str(episode).zfill(2))
-		channelName = STBHelpers.getChannelByRef(self.channelList, stbRef)
+		channelName = self.getChannelName(stbRef)
 		if not addToDatabase:
 			print("[SerienRecorder] Timer nur auf der Box angelegt: ' %s - %s - %s @ %s '" % (serien_name, seasonEpisodeString, title, channelName))
 			SRLogger.writeLogFilter("timerDebug", "   Timer nur auf der Box angelegt: ' %s - %s - %s @ %s '" % (serien_name, seasonEpisodeString, title, channelName))
@@ -923,10 +918,10 @@ class serienRecTimer:
 		for timer in timers:
 			try:
 				(row_id, serien_name, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit, active, serien_fsid) = timer
-			except ValueError as e:
+			except ValueError:
 				continue
 
-			channelName = STBHelpers.getChannelByRef(self.channelList, stbRef)
+			channelName = self.getChannelName(stbRef)
 			title = "%s - S%sE%s - %s" % (serien_name, str(staffel).zfill(2), str(episode).zfill(2), serien_title)
 			serien_time_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(serien_time)))
 			print("[SerienRecorder] =======================================================")
@@ -983,9 +978,7 @@ class serienRecTimer:
 					epgSeriesName = ""
 				
 				if epgSeriesName == '#Titel#':
-					import re
-					regex = re.compile(r"\(\d+\):(.*)", re.IGNORECASE)
-					epgSeriesName = regex.sub("", new_serien_title)
+					epgSeriesName = EPG_TITLE_REGEX.sub("", new_serien_title)
 					print("[SerienRecorder] Found #Titel# placeholder - replace it with [%s] (%s)" % (epgSeriesName, new_serien_title))
 
 				# event_matches = STBHelpers.getEPGEvent(['RITBDSE',("1:0:19:EF75:3F9:1:C00000:0:0:0:", 0, 1392755700, -1)], "1:0:19:EF75:3F9:1:C00000:0:0:0:", "2 Broke Girls", 1392755700)
@@ -1004,7 +997,7 @@ class serienRecTimer:
 					updateFromEPGFailed = True
 					#continue
 				else:
-					if new_event_matches and len(new_event_matches) > 0 and (not event_matches or (event_matches and len(event_matches) == 0)):
+					if new_event_matches and not event_matches:
 						# Old event not found but new one with different start time
 						print("[SerienRecorder] Event could be found in EPG, but a repetition at a different time")
 						SRLogger.writeLog("' %s ' @ %s" % (title, channelName), True)
@@ -1012,7 +1005,7 @@ class serienRecTimer:
 						event_matches = new_event_matches
 						updateFromEPGFailed = True
 
-					if event_matches and len(event_matches) > 0:
+					if event_matches:
 						for event_entry in event_matches:
 							eit = int(event_entry[0])
 							start_unixtime = int(event_entry[2]) - (int(margin_before) * 60)
@@ -1047,7 +1040,7 @@ class serienRecTimer:
 				SRLogger.writeLog("   Timeraktualisierung fehlgeschlagen @ %s" % channelName, True)
 
 		# Notification event not found
-		if len(eventsNotFound) > 0:
+		if eventsNotFound:
 			if config.plugins.serienRec.showMessageOnEventNotFound.value:
 				timeout = config.plugins.serienRec.showMessageTimeout.value
 				if config.plugins.serienRec.showMessageTimeout.value == 0:
@@ -1060,17 +1053,11 @@ class serienRecTimer:
 	@staticmethod
 	def splitEvent(episode, staffel, title):
 		splitedSeasonEpisodeList = []
-		if 'x' in str(episode):
-			seasonEpisodeList = episode.split('/')
-			for seasonEpisode in seasonEpisodeList:
-				if not 'x' in seasonEpisode:
-					seasonEpisode = str(staffel) + 'x' + str(seasonEpisode)
-				splitedSeasonEpisodeList.append(seasonEpisode.split('x'))
-		else:
-			seasonEpisodeList = episode.split('/')
-			for seasonEpisode in seasonEpisodeList:
+		# Beide Fälle werden gleich behandelt: fehlt die Staffel in einem Eintrag, wird sie vorangestellt
+		for seasonEpisode in episode.split('/'):
+			if 'x' not in seasonEpisode:
 				seasonEpisode = str(staffel) + 'x' + str(seasonEpisode)
-				splitedSeasonEpisodeList.append(seasonEpisode.split('x'))
+			splitedSeasonEpisodeList.append(seasonEpisode.split('x'))
 		useTitles = True
 		splitedTitleList = title.split('/')
 		if not config.plugins.serienRec.splitEventTimerCompareTitle.value or len(splitedTitleList) != len(splitedSeasonEpisodeList):
@@ -1226,7 +1213,7 @@ class serienRecBoxTimer:
 			print("[SerienRecorder] Getting tags")
 			timerTags = timer.tags[:]
 			timerTags.append('SerienRecorder')
-			if len(tags) != 0:
+			if tags:
 				timerTags.extend(tags)
 			print("[SerienRecorder] Setting tags")
 			timer.tags = timerTags

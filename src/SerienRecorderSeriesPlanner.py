@@ -73,6 +73,11 @@ class serienRecSeriesPlanner:
 		headDate = [data["date"]]
 		timers = self.database.getTimer(daypage)
 
+		# Group the timers by FS-ID once instead of scanning the complete timer list for every event
+		timersByFSID = {}
+		for timer in timers:
+			timersByFSID.setdefault(timer[0], []).append(timer)
+
 		for event in data["events"]:
 			aufnahme = False
 			# the planner data delivers the time as "HH:MM"
@@ -88,13 +93,11 @@ class serienRecSeriesPlanner:
 			serien_fsid = event["fs_id"]
 			serien_info = event["info"]
 
-			serienTimers = [timer for timer in timers if timer[0] == serien_fsid]
-			serienTimersOnChannel = [serienTimer for serienTimer in serienTimers if
-			                         serienTimer[2] == sender.lower()]
-			for serienTimerOnChannel in serienTimersOnChannel:
-				if (int(serienTimerOnChannel[1]) >= (int(start_time) - 300)) and (
-						int(serienTimerOnChannel[1]) < (int(start_time) + 300)):
+			startTimeInt = int(start_time)
+			for serienTimer in timersByFSID.get(serien_fsid, []):
+				if serienTimer[2] == sender.lower() and (startTimeInt - 300) <= int(serienTimer[1]) < (startTimeInt + 300):
 					aufnahme = True
+					break
 
 			# 0 = no marker, 1 = active marker, 2 = deactive marker
 			marker_flag = 0
@@ -115,18 +118,11 @@ class serienRecSeriesPlanner:
 			bereits_vorhanden = False
 			if config.plugins.serienRec.sucheAufnahme.value:
 				(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
-				if str(episode).isdigit():
-					if int(episode) == 0:
-						bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString,
-						                                                 serien_name, False,
-						                                                 title) > 0 and True or False
-					else:
-						bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString,
-						                                                 serien_name,
-						                                                 False) > 0 and True or False
+				# Episode 0 means the episode number is unknown, in this case the title is part of the filename
+				if str(episode).isdigit() and int(episode) == 0:
+					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, title) > 0
 				else:
-					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name,
-					                                                 False) > 0 and True or False
+					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False) > 0
 
 			title = "%s - %s" % (seasonEpisodeString, title)
 			regional = False
@@ -159,18 +155,18 @@ class serienRecSeriesPlanner:
 			except:
 				pass
 		if os.path.isdir(serienRecPlannerPath):
+			plannerFilePath = "%s/planer_%s" % (serienRecPlannerPath, str(plannerType))
 			try:
-				os.chmod("%s/planer_%s" % (serienRecPlannerPath, str(plannerType)), 0o666)
+				os.chmod(plannerFilePath, 0o666)
 			except:
 				pass
 
-			f = open("%s/planer_%s" % (serienRecPlannerPath, str(plannerType)), "wb")
-			try:
-				p = pickle.Pickler(f)
-				p.dump(cache)
-			except:
-				pass
-			f.close()
+			# Opening errors still propagate, only a failing dump is ignored (cache file)
+			with open(plannerFilePath, "wb") as f:
+				try:
+					pickle.Pickler(f).dump(cache)
+				except Exception:
+					pass
 
 			try:
 				os.chmod("%s/planer_%s" % (serienRecPlannerPath, str(plannerType)), 0o666)
@@ -183,13 +179,11 @@ class serienRecSeriesPlanner:
 
 		plannerFile = "/var/cache/serienrecorder/planer_%s" % str(plannerType)
 		if fileExists(plannerFile):
-			f = open(plannerFile, "rb")
 			try:
-				u = pickle.Unpickler(f)
-				cache = u.load()
-			except:
-				pass
-			f.close()
+				with open(plannerFile, "rb") as f:
+					cache = pickle.Unpickler(f).load()
+			except Exception:
+				cache = {}
 
 			try:
 				d_now_str = time.strptime(time.strftime('%d.%m.%Y', datetime.datetime.now().timetuple()), '%d.%m.%Y')

@@ -131,9 +131,8 @@ class serienRecShowInfo(serienRecBaseScreen, Screen, HelpableScreen):
 		if fileExists(dirname) and dirname != config.plugins.serienRec.savetopath.value and config.plugins.serienRec.seriensubdir.value:
 			if self.infoText:
 				try:
-					folderFile = open('%s/folder.txt' % dirname, 'w')
-					folderFile.write('%s\n' % self.infoText)
-					folderFile.close()
+					with open('%s/folder.txt' % dirname, 'w') as folderFile:
+						folderFile.write('%s\n' % self.infoText)
 					self.session.open(MessageBox, "Serien-Informationen in den Ordner ' %s ' gespeichert." % dirname, MessageBox.TYPE_INFO, timeout=5)
 				except Exception as e:
 					errorText = "Fehler beim Schreiben der Datei [%s]!" % str(e)

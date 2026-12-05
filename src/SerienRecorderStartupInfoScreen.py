@@ -15,6 +15,9 @@ from .SerienRecorderScreenHelpers import skinFactor
 
 import os, re
 
+# lines which start with a number or a dash are changelog entries of a new version
+NUMBERED_LINE_REGEXP = re.compile('^[1-9-]')
+
 class ShowStartupInfo(Screen):
 	DESKTOP_WIDTH  = getDesktop(0).size().width()
 	DESKTOP_HEIGHT = getDesktop(0).size().height()
@@ -67,18 +70,14 @@ class ShowStartupInfo(Screen):
 
 	def __onLayoutFinished(self):
 		if fileExists(self.serienRecInfoFilePath):
-			readFile = open(self.serienRecInfoFilePath, "r")
-			text = readFile.read()
-			readFile.close()
+			with open(self.serienRecInfoFilePath, "r") as readFile:
+				text = readFile.read()
 
-			changelog_list = []
-			for row in text.split('\n'):
-				changelog_list.append(row)
-			self.changeLogList.setList(list(map(self.buildList, changelog_list)))
+			self.changeLogList.setList(list(map(self.buildList, text.split('\n'))))
 
 	def buildList(self, entry):
 		(row) = entry
-		DESKTOP_WIDTH = getDesktop(0).size().width()
+		DESKTOP_WIDTH = self.DESKTOP_WIDTH
 
 		if len(row) == 0:
 			self.indent = False
@@ -90,7 +89,7 @@ class ShowStartupInfo(Screen):
 		elif row.startswith('**'):
 			row = row.replace('*', '')
 			return [entry, (eListboxPythonMultiContent.TYPE_TEXT, 5, 2 * skinFactor, DESKTOP_WIDTH - 105, 28 * skinFactor, 1, RT_HALIGN_LEFT | RT_VALIGN_CENTER, row)]
-		elif re.search('^[1-9-]', row):
+		elif NUMBERED_LINE_REGEXP.search(row):
 			color = parseColor('foreground').argb()
 			self.indent = True
 			return [entry, (eListboxPythonMultiContent.TYPE_TEXT, 20, 2 * skinFactor, DESKTOP_WIDTH - 90, 28 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, row, color, color)]

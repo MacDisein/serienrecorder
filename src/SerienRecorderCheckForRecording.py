@@ -1,6 +1,6 @@
 # coding=utf-8
 
-import os, time, threading, datetime, random, socket
+import os, sys, time, threading, datetime, random, socket
 import Screens.Standby
 # Navigation (RecordTimer)
 import NavigationInstance
@@ -10,12 +10,17 @@ from Tools import Notifications
 from enigma import getDesktop, eTimer, quitMainloop
 from Screens.MessageBox import MessageBox
 
-from .SerienRecorderHelpers import SRAPIVERSION, STBHelpers, TimeHelpers, isDreamOS, createBackup, createCompressedBackup, getDirname, toStr, PY2
+from .SerienRecorderHelpers import SRAPIVERSION, STBHelpers, TimeHelpers, isDreamOS, createBackup, createCompressedBackup, getDirname, toStr
 from .SerienRecorder import serienRecDataBaseFilePath, getCover, initDB
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderDatabase import SRDatabase, SRTempDatabase
 from .SerienRecorderLogWriter import SRLogger
 from .SerienRecorderTransmissionsScreen import serienRecSendeTermine
+
+if sys.version_info[0] == 2:
+	import Queue as Queue
+else:
+	import queue as Queue
 
 #autoCheckFinished = False
 refreshTimer = None
@@ -187,6 +192,12 @@ class serienRecCheckForRecording:
 
 	def setAutoCheckFinished(self, finished):
 		self.autoCheckFinished = finished
+
+	@staticmethod
+	def setLastFullCheckTime(timestamp):
+		config.plugins.serienRec.tvplaner_last_full_check.value = timestamp
+		config.plugins.serienRec.tvplaner_last_full_check.save()
+		configfile.save()
 
 	@staticmethod
 	def getNextAutoCheckTimer(lt):
@@ -414,9 +425,13 @@ class serienRecCheckForRecording:
 		# read channels
 		self.senderListe = {}
 		stbChannelList = STBHelpers.buildSTBChannelList()
+		# STBHelpers.getChannelByRef durchsucht die komplette Senderliste bei jedem Aufruf - einmalig eine Lookup-Tabelle aufbauen
+		channelNames = {}
+		for (channelName, channelRef) in stbChannelList:
+			channelNames.setdefault(channelRef, channelName)
 		for s in self.database.getChannels():
 			# [0] = WebChannel, [1] = STBChannel (no longer reliable), [2] = ServiceRef, [3] = alternativSTBChannel (no longer reliable), [4] = alternativServiceRef, [5] = Erlaubt
-			self.senderListe[s[0].lower()] = (s[0], STBHelpers.getChannelByRef(stbChannelList, s[2]), s[2], STBHelpers.getChannelByRef(stbChannelList, s[4]), s[4], s[5])
+			self.senderListe[s[0].lower()] = (s[0], channelNames.get(s[2]), s[2], channelNames.get(s[4]), s[4], s[5])
 
 		webChannels = self.database.getActiveChannels()
 		SRLogger.writeLog("\nAnzahl aktiver Websender: %d" % len(webChannels), True)
@@ -456,9 +471,7 @@ class serienRecCheckForRecording:
 		print("[SerienRecorder] lastFullCheckTime %s" % time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(config.plugins.serienRec.tvplaner_last_full_check.value))))
 		if self.emailData is None:
 			self.markers = self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value)
-			config.plugins.serienRec.tvplaner_last_full_check.value = int(time.time())
-			config.plugins.serienRec.tvplaner_last_full_check.save()
-			configfile.save()
+			self.setLastFullCheckTime(int(time.time()))
 			if config.plugins.serienRec.tvplaner.value and (not self.manuell and self.tvplaner_manuell):
 				if config.plugins.serienRec.showMessageOnTVPlanerError.value:
 					timeout = config.plugins.serienRec.showMessageTimeout.value
@@ -473,9 +486,7 @@ class serienRecCheckForRecording:
 				fullCheck = "- voller Suchlauf"
 		elif config.plugins.serienRec.tvplaner_full_check.value and (int(config.plugins.serienRec.tvplaner_last_full_check.value) + (int(config.plugins.serienRec.checkfordays.value) - 1) * 86400) < int(time.time()):
 			self.markers = self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value)
-			config.plugins.serienRec.tvplaner_last_full_check.value = int(time.time())
-			config.plugins.serienRec.tvplaner_last_full_check.save()
-			configfile.save()
+			self.setLastFullCheckTime(int(time.time()))
 			fullCheck = "- Zeit abgelaufen - voller Suchlauf"
 		else:
 			self.markers = self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value, list(self.emailData.keys()))
@@ -503,11 +514,6 @@ class serienRecCheckForRecording:
 
 				# Create a job queue to keep the jobs processed by the threads
 				# Create a result queue to keep the results of the job threads
-				if PY2:
-					import Queue
-				else:
-					import queue as Queue
-
 				jobQueue = Queue.Queue()
 				resultQueue = Queue.Queue()
 
@@ -578,8 +584,7 @@ class serienRecCheckForRecording:
 					self.processTransmission(transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, limitedChannels, 0, excludedWeekdays, 0)
 					if transmissions:
 						number_of_server_transmissions += len(transmissions)
-						if len(transmissions) > 0:
-							number_of_server_series += 1
+						number_of_server_series += 1
 					resultQueue.task_done()
 
 				SRLogger.writeLog("\nEs wurden ' %d ' Ausstrahlungstermine für ' %d ' Serien vom SerienServer abgerufen." % (number_of_server_transmissions, number_of_server_series), True)
@@ -622,11 +627,6 @@ class serienRecCheckForRecording:
 			SRLogger.writeLog("\n---------' Verarbeite Daten aus TV-Planer E-Mail '---------\n", True)
 			print("[SerienRecorder] Processing data from TV-Planer e-mail")
 
-			if PY2:
-				import Queue
-			else:
-				import queue as Queue
-
 			jobQueue = Queue.Queue()
 			resultQueue = Queue.Queue()
 
@@ -667,8 +667,7 @@ class serienRecCheckForRecording:
 				self.processTransmission(transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, limitedChannels, 1, excludedWeekdays, markerType)
 				if transmissions:
 					number_of_planer_transmissions += len(transmissions)
-					if len(transmissions) > 0:
-						number_of_planer_series += 1
+					number_of_planer_series += 1
 				resultQueue.task_done()
 
 			SRLogger.writeLog("\nEs wurden ' %d ' Ausstrahlungstermine für ' %d ' Serien aus der TV-Planer E-Mail ausgelesen." % (number_of_planer_transmissions, number_of_planer_series), True)
@@ -760,9 +759,7 @@ class serienRecCheckForRecording:
 			global transmissionFailed
 			if transmissionFailed:
 				# always do fullcheck after transmission error
-				config.plugins.serienRec.tvplaner_last_full_check.value = int(0)
-				config.plugins.serienRec.tvplaner_last_full_check.save()
-				configfile.save()
+				self.setLastFullCheckTime(int(0))
 
 		if config.plugins.serienRec.AutoBackup.value == "after":
 			if config.plugins.serienRec.createCompressedBackup.value:
@@ -808,8 +805,11 @@ class serienRecCheckForRecording:
 		if self.noOfRecords < AnzahlAufnahmen:
 			self.noOfRecords = AnzahlAufnahmen
 
+		# Diese Werte hängen nur vom Serien-Marker ab - nicht für jeden Sendetermin erneut aus der Datenbank lesen
+		forceRecording = self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value)
+		updateFromEPG = self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
 		TimeSpan_time = int(future_time)
-		if self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
+		if forceRecording:
 			TimeSpan_time += (int(config.plugins.serienRec.TimeSpanForRegularTimer.value) - int(config.plugins.serienRec.checkfordays.value)) * 86400
 
 		areSpecialsAllowed = self.database.getSpecialsAllowed(serien_fsid)
@@ -831,7 +831,7 @@ class serienRecCheckForRecording:
 			seasonEpisodeString = "S%sE%s" % (str(staffel).zfill(2), str(episode).zfill(2))
 			label_serie = "%s - %s - %s" % (serien_name, seasonEpisodeString, title)
 
-			if not self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
+			if not forceRecording:
 				if (int(from_time) > 0) or (int(to_time) < (23 * 60) + 59):
 					start_time = (time.localtime(int(start_unixtime)).tm_hour * 60) + time.localtime(int(start_unixtime)).tm_min
 					end_time = (time.localtime(int(end_unixtime)).tm_hour * 60) + time.localtime(int(end_unixtime)).tm_min
@@ -850,12 +850,12 @@ class serienRecCheckForRecording:
 			#
 			# ueberprueft welche sender aktiviert und eingestellt sind.
 			#
-			(webChannel, stbChannel, stbRef, altstbChannel, altstbRef, status) = self.checkChannel(sender)
+			(webChannel, stbChannel, stbRef, altstbChannel, altstbRef, channelStatus) = self.checkChannel(sender)
 			if stbRef == "" and altstbRef == "":
 				SRLogger.writeLogFilter("channels", "' %s ' - Box-Sender nicht gefunden ' → ' %s '" % (label_serie, webChannel))
 				continue
 
-			if int(status) == 0:
+			if int(channelStatus) == 0:
 				SRLogger.writeLogFilter("channels", "' %s ' - Box-Sender deaktiviert → ' %s '" % (label_serie, webChannel))
 				continue
 
@@ -891,8 +891,6 @@ class serienRecCheckForRecording:
 						liste.insert(0, "Manuell")
 						SRLogger.writeLogFilter("allowedEpisodes", "' %s ' - Staffel nicht erlaubt → ' %s ' → ' %s '" % (label_serie, seasonEpisodeString, str(liste).replace("'", "").replace('"', "")))
 				continue
-
-			updateFromEPG = self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
 
 			(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
 			self.tempDB.addTransmission([(current_time, future_time, serien_name, serien_wlid, serien_fsid, markerType, staffel, episode, seasonEpisodeString, title, label_serie, webChannel, stbChannel, stbRef, start_unixtime, end_unixtime, altstbChannel, altstbRef, dirname, AnzahlAufnahmen,
@@ -945,16 +943,10 @@ class serienRecCheckForRecording:
 					Notifications.AddNotification(Screens.Standby.Standby)
 
 	def checkChannel(self, channel):
-		if channel.lower() in self.senderListe:
-			(webChannel, stbChannel, stbRef, altstbChannel, altstbRef, status) = self.senderListe[channel.lower()]
-		else:
-			webChannel = channel
-			stbChannel = ""
-			stbRef = ""
-			altstbChannel = ""
-			altstbRef = ""
-			status = "0"
-		return webChannel, stbChannel, stbRef, altstbChannel, altstbRef, status
+		channelData = self.senderListe.get(channel.lower())
+		if channelData:
+			return channelData
+		return channel, "", "", "", "", "0"
 
 	@staticmethod
 	def dataError(error):

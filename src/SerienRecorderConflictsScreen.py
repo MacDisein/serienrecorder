@@ -113,9 +113,8 @@ class serienRecShowConflicts(serienRecBaseScreen, Screen, HelpableScreen):
 
 	@staticmethod
 	def buildList(entry):
-		(zeile) = entry
 		return [entry, (eListboxPythonMultiContent.TYPE_TEXT, 00, 00, 850 * skinFactor, 20 * skinFactor, 0,
-		                RT_HALIGN_LEFT | RT_VALIGN_CENTER, zeile)]
+		                RT_HALIGN_LEFT | RT_VALIGN_CENTER, entry)]
 
 	def keyLeft(self):
 		self['menu_list'].pageUp()

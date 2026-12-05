@@ -31,6 +31,22 @@ else:
 
 showMainScreen = False
 
+# The images are used for every row of the list, so the paths and the loaded PNGs
+# are cached - loadPNG() decodes the file on every call which is very slow when
+# the whole list is rebuilt (e.g. on every key press).
+SERIENREC_MAIN_PATH = os.path.dirname(__file__)
+IMAGE_NONE = "%s/images/black.png" % SERIENREC_MAIN_PATH
+IMAGE_NEW = "%s/images/neu.png" % SERIENREC_MAIN_PATH
+IMAGE_TIMER = "%s/images/timer.png" % SERIENREC_MAIN_PATH
+IMAGE_HDD = "%s/images/hdd_icon.png" % SERIENREC_MAIN_PATH
+
+_pngCache = {}
+
+def getPNG(filename):
+	if filename not in _pngCache:
+		_pngCache[filename] = loadPNG(filename)
+	return _pngCache[filename]
+
 class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 	def __init__(self, session):
 		serienRecBaseScreen.__init__(self, session)
@@ -440,8 +456,6 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			self.chooseMenuList.setList(list(map(self.buildPlanerList, self.daylist[0])))
 			self.getCover()
 		else:
-			if int(self.page) < 1 and not int(self.page) == 0:
-				self.page -= 1
 			self['title'].setText("Für heute werden %s Episode(n) vorgeschlagen" % len(self.daylist[0]))
 			self['title'].instance.setForegroundColor(parseColor("foreground"))
 			print("[SerienRecorder] Wunschliste Serien-Planer -> LISTE IST LEER !!!!")
@@ -492,12 +506,6 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		(regional, paytv, neu, prime, transmissionTime, serien_name, sender, staffel, episode, title, aufnahme,
 		 serieAdded, bereits_vorhanden, serien_wlid, serien_fsid, serien_info) = entry
 
-		serienRecMainPath = os.path.dirname(__file__)
-		imageNone = "%s/images/black.png" % serienRecMainPath
-		imageNeu = "%s/images/neu.png" % serienRecMainPath
-		imageTimer = "%s/images/timer.png" % serienRecMainPath
-		imageHDD = "%s/images/hdd_icon.png" % serienRecMainPath
-
 		if serieAdded == 1:
 			seriesColor = parseColor('green').argb()
 		elif serieAdded == 2:
@@ -510,21 +518,19 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			titleColor = parseColor('blue').argb()
 			titleColorSelected = 0x0099C7
 
-		if int(neu) == 0:
-			imageNeu = imageNone
-
 		if bereits_vorhanden:
-			imageHDDTimer = imageHDD
+			imageHDDTimer = IMAGE_HDD
 		elif aufnahme:
-			imageHDDTimer = imageTimer
+			imageHDDTimer = IMAGE_TIMER
 		else:
-			imageHDDTimer = imageNone
+			imageHDDTimer = IMAGE_NONE
 
 		if config.plugins.serienRec.showPicons.value != "0":
-			picon = loadPNG(imageNone)
-			if sender and self.serviceRefs.get(sender):
+			picon = getPNG(IMAGE_NONE)
+			serviceRef = self.serviceRefs.get(sender) if (sender and self.serviceRefs) else None
+			if serviceRef:
 				# Get picon by reference or name
-				piconPath = self.piconLoader.getPicon(self.serviceRefs.get(sender)[0] if config.plugins.serienRec.showPicons.value == "1" else self.serviceRefs.get(sender)[1])
+				piconPath = self.piconLoader.getPicon(serviceRef[0] if config.plugins.serienRec.showPicons.value == "1" else serviceRef[1])
 				if piconPath:
 					self.picloader = PicLoader(80 * skinFactor, 40 * skinFactor)
 					picon = self.picloader.load(piconPath)
@@ -532,8 +538,8 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 			return [entry,
 			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 5 * skinFactor, 80 * skinFactor, 40 * skinFactor, picon),
-			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 330 * skinFactor, 5 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageNeu)),
-			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 330 * skinFactor, 27 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageHDDTimer)),
+			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 330 * skinFactor, 5 * skinFactor, 30 * skinFactor, 22 * skinFactor, getPNG(IMAGE_NEW if int(neu) != 0 else IMAGE_NONE)),
+			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 330 * skinFactor, 27 * skinFactor, 30 * skinFactor, 22 * skinFactor, getPNG(imageHDDTimer)),
 			        (eListboxPythonMultiContent.TYPE_TEXT, 100 * skinFactor, 3, 230 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, sender),
 			        (eListboxPythonMultiContent.TYPE_TEXT, 100 * skinFactor, 29 * skinFactor, 150 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, transmissionTime, timeColor, timeColor),
 			        (eListboxPythonMultiContent.TYPE_TEXT, 365 * skinFactor, 3, 500 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, serien_name, seriesColor, seriesColor),
@@ -541,8 +547,8 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			        ]
 		else:
 			return [entry,
-			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 5 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageNeu)),
-			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 27 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageHDDTimer)),
+			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 5 * skinFactor, 30 * skinFactor, 22 * skinFactor, getPNG(IMAGE_NEW if int(neu) != 0 else IMAGE_NONE)),
+			        (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 27 * skinFactor, 30 * skinFactor, 22 * skinFactor, getPNG(imageHDDTimer)),
 			        (eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 3, 280 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, sender),
 			        (eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 29 * skinFactor, 150 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, transmissionTime, timeColor, timeColor),
 			        (eListboxPythonMultiContent.TYPE_TEXT, 340 * skinFactor, 3, 520 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, serien_name, seriesColor, seriesColor),
@@ -682,15 +688,14 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 	def nextPage(self):
 		if config.plugins.serienRec.screenplaner.value == 1 and self.page < 4:
 			self.page += 1
-			self.chooseMenuList.setList(list(map(self.buildPlanerList, [])))
+			self.chooseMenuList.setList([])
 			self.readPlanerData(False)
 
 	def backPage(self):
 		if config.plugins.serienRec.screenplaner.value == 1 and not self.page < 1:
 			self.page -= 1
-		self.chooseMenuList.setList(list(map(self.buildPlanerList, [])))
+		self.chooseMenuList.setList([])
 		self.readPlanerData(False)
-
 	def __onClose(self):
 		self.stopDisplayTimer()
 

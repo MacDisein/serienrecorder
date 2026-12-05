@@ -21,6 +21,17 @@ from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderLogWriter import SRLogger
 
+# Weekday names for the date column - module level, so they are not rebuilt for every row
+_WEEKDAYS = ("Mo", "Di", "Mi", "Do", "Fr", "Sa", "So")
+
+
+def getEpisodeMatchArgs(episode, staffel, title):
+	# Episodes without season/episode information (S00E00) can only be
+	# identified by their title, all other episodes must not use the title
+	if str(episode).isdigit() and int(episode) == 0:
+		return str(staffel), str(episode), title
+	return str(staffel), str(episode), None
+
 
 class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 	def __init__(self, session, seriesName, seriesWLID, seriesFSID):
@@ -35,6 +46,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		self.seriesWLID = seriesWLID
 		self.seriesFSID = seriesFSID
 		self.skin = None
+		self.rowStyle = None
 
 		self["actions"] = HelpableActionMap(self, "SerienRecorderActions", {
 			"ok": (self.keyOK, "Umschalten ausgewählter Sendetermin aktiviert/deaktiviert"),
@@ -157,30 +169,28 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 			if result[1]:
 				self.searchEvents()
 
+	def getWebChannelsForFilter(self):
+		if self.filterMode == 0:
+			return []
+		elif self.filterMode == 1:
+			return self.database.getActiveChannels()
+		return self.database.getMarkerChannels(self.seriesFSID)
+
+	def fetchTransmissions(self):
+		try:
+			return SeriesServer().doGetTransmissions(self.seriesWLID, 0, self.getWebChannelsForFilter())
+		except:
+			return None
+
 	def searchEvents(self, result=None):
 		self['title'].setText("Suche ' %s '" % self.seriesName)
 		print("[SerienRecorder] suche ' %s '" % self.seriesName)
 
 		transmissions = None
-		if self.seriesWLID:
-
-			if self.seriesWLID != 0:
-				from .SerienRecorder import getCover
-				getCover(self, self.seriesName, self.seriesFSID)
-
-				if self.filterMode == 0:
-					webChannels = []
-				elif self.filterMode == 1:
-					webChannels = self.database.getActiveChannels()
-				else:
-					webChannels = self.database.getMarkerChannels(self.seriesFSID)
-
-				try:
-					transmissions = SeriesServer().doGetTransmissions(self.seriesWLID, 0, webChannels)
-				except:
-					transmissions = None
-			else:
-				transmissions = None
+		if self.seriesWLID and self.seriesWLID != 0:
+			from .SerienRecorder import getCover
+			getCover(self, self.seriesName, self.seriesFSID)
+			transmissions = self.fetchTransmissions()
 
 		self.resultsEvents(transmissions)
 
@@ -200,34 +210,35 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		except:
 			SRLogger.writeLog("Fehler beim Filtern nach Staffel", True)
 
+		# read the settings once instead of once per transmission
+		seasonFilterActive = config.plugins.serienRec.seasonFilter.value == "1"
+		checkOnHDD = config.plugins.serienRec.sucheAufnahme.value
+		timerFilterActive = config.plugins.serienRec.timerFilter.value
+		defaultMarginBefore = config.plugins.serienRec.margin_before.value
+		defaultMarginAfter = config.plugins.serienRec.margin_after.value
+
 		areSpecialsAllowed = database.getSpecialsAllowed(seriesFSID)
 		for seriesName, channel, startTime, endTime, season, episode, title, status in transmissions:
 			seasonAllowed = serienRecSendeTermine.isSeasonAllowed(season, episode, seriesSeason, fromEpisode, areSpecialsAllowed, None, None)
 
-			if config.plugins.serienRec.seasonFilter.value == "1" and not seasonAllowed:
+			if seasonFilterActive and not seasonAllowed:
 				continue
 
 			seasonEpisodeString = "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2))
 
 			bereits_vorhanden = False
-			if config.plugins.serienRec.sucheAufnahme.value:
-				if not season in dirList:
+			if checkOnHDD:
+				if season not in dirList:
 					dirList[season] = getDirname(database, seriesName, seriesFSID, season)
 
-				(dirname, dirname_serie) = dirList[season]
-				if str(episode).isdigit():
-					if int(episode) == 0:
-						bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, seriesName, True, title) and True or False
-					else:
-						bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, seriesName, True) and True or False
-				else:
-					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, seriesName, True) and True or False
+				titleArg = getEpisodeMatchArgs(episode, season, title)[2]
+				bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirList[season][0], seasonEpisodeString, seriesName, True, titleArg) > 0
 
 			if bereits_vorhanden:
 				addedType = 1
 			else:
-				if not channel in marginList:
-					marginList[channel] = database.getMargins(seriesFSID, channel, config.plugins.serienRec.margin_before.value, config.plugins.serienRec.margin_after.value)
+				if channel not in marginList:
+					marginList[channel] = database.getMargins(seriesFSID, channel, defaultMarginBefore, defaultMarginAfter)
 
 				(margin_before, margin_after) = marginList[channel]
 
@@ -241,7 +252,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 				else:
 					addedType = 0
 
-			if not config.plugins.serienRec.timerFilter.value or config.plugins.serienRec.timerFilter.value and addedType == 0:
+			if not timerFilterActive or addedType == 0:
 				filteredTransmissions.append([seriesName, channel, startTime, endTime, season, episode, title, status, addedType, seasonAllowed])
 
 		return filteredTransmissions
@@ -266,42 +277,45 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		self['title'].setText("%s Sendetermine für ' %s ' gefunden. (%s)" %
 		                      (str(len(self.sendetermine_list)), self.seriesName, self.title_txt))
 
-	@staticmethod
-	def buildList_termine(entry):
+	def getRowStyle(self):
+		# The images of a row never change - load them only once per screen
+		if self.rowStyle is None:
+			imagesPath = "%s/images" % os.path.dirname(__file__)
+			self.rowStyle = {}
+			for name in ("minus", "plus", "black", "hdd_icon", "timer"):
+				self.rowStyle[name] = loadPNG("%s/%s.png" % (imagesPath, name))
+		return self.rowStyle
+
+	def buildList_termine(self, entry):
 		(serien_name, sender, start, end, staffel, episode, title, status, addedType, seasonAllowed) = entry
 
 		# addedType: 0 = None, 1 = on HDD, 2 = Timer available, 3 = in DB
 		seasonEpisodeString = "S%sE%s" % (str(staffel).zfill(2), str(episode).zfill(2))
 
-		weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+		rowStyle = self.getRowStyle()
+
 		transmissionTime = time.localtime(start)
-		datum = time.strftime(weekdays[transmissionTime.tm_wday] + ", %d.%m.%Y", transmissionTime)
+		datum = time.strftime(_WEEKDAYS[transmissionTime.tm_wday] + ", %d.%m.%Y", transmissionTime)
 		startTime = time.strftime("%H:%M", transmissionTime)
 
-		serienRecMainPath = os.path.dirname(__file__)
-
-		imageMinus = "%s/images/minus.png" % serienRecMainPath
-		imagePlus = "%s/images/plus.png" % serienRecMainPath
-		imageNone = "%s/images/black.png" % serienRecMainPath
-
 		if int(status) == 0:
-			leftImage = imageMinus
+			leftImage = rowStyle["minus"]
 		else:
-			leftImage = imagePlus
+			leftImage = rowStyle["plus"]
 
-		imageHDD = imageNone
-		imageTimer = imageNone
+		imageHDD = rowStyle["black"]
+		imageTimer = rowStyle["black"]
 		if not seasonAllowed and config.plugins.serienRec.seasonFilter.value == "2":
 			titleColor = parseColor('grey').argb()
 			titleColorSelected = titleColor
 		elif addedType == 1:
 			titleColor = None
 			titleColorSelected = None
-			imageHDD = "%s/images/hdd_icon.png" % serienRecMainPath
+			imageHDD = rowStyle["hdd_icon"]
 		elif addedType == 2:
 			titleColor = parseColor('blue').argb()
 			titleColorSelected = 0x0099C7
-			imageTimer = "%s/images/timer.png" % serienRecMainPath
+			imageTimer = rowStyle["timer"]
 		elif addedType == 3:
 			titleColor = parseColor('green').argb()
 			titleColorSelected = titleColor
@@ -312,57 +326,48 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		foregroundColor = parseColor('foreground').argb()
 
 		return [entry,
-				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 15 * skinFactor, 16 * skinFactor, 16 * skinFactor, loadPNG(leftImage)),
+				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 15 * skinFactor, 16 * skinFactor, 16 * skinFactor, leftImage),
 				(eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 3 * skinFactor, 240 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, sender),
 				(eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 29 * skinFactor, 230 * skinFactor, 18 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, "%s - %s" % (datum, startTime), foregroundColor, foregroundColor),
-				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 265 * skinFactor, 7 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageTimer)),
-				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 265 * skinFactor, 30 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageHDD)),
-				#(eListboxPythonMultiContent.TYPE_TEXT, 300 * skinFactor, 3, 565 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, serien_name),
-				#(eListboxPythonMultiContent.TYPE_TEXT, 300 * skinFactor, 29 * skinFactor, 565 * skinFactor, 18 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, "%s - %s" % (seasonEpisodeString, title), titleColor, titleColor)
+				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 265 * skinFactor, 7 * skinFactor, 30 * skinFactor, 22 * skinFactor, imageTimer),
+				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 265 * skinFactor, 30 * skinFactor, 30 * skinFactor, 22 * skinFactor, imageHDD),
 				(eListboxPythonMultiContent.TYPE_TEXT, 300 * skinFactor, 3 * skinFactor, 565 * skinFactor, 44 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, "%s - %s" % (seasonEpisodeString, title), titleColor, titleColorSelected)
 				]
 
 	@staticmethod
 	def isAlreadyAdded(addedEpisodes, season, episode, title=None):
-		result = False
 		# Title is only relevant if season and episode is 0
 		# this happen when Wunschliste has no episode and season information
-		seasonEpisodeString = "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2))
-		if seasonEpisodeString != "S00E00":
+		if "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2)) != "S00E00":
 			title = None
-		if not title:
-			for addedEpisode in addedEpisodes:
-				if addedEpisode[0] == season and addedEpisode[1] == episode:
-					result = True
-					break
-		else:
-			for addedEpisode in addedEpisodes:
-				if addedEpisode[0] == season and addedEpisode[1] == episode and addedEpisode[2] == title:
-					result = True
-					break
 
-		return result
+		for addedEpisode in addedEpisodes:
+			if addedEpisode[0] != season or addedEpisode[1] != episode:
+				continue
+			if not title or addedEpisode[2] == title:
+				return True
+
+		return False
 
 	@staticmethod
 	def isTimerAdded(addedEpisodes, sender, season, episode, start_unixtime, title=None):
-		result = False
-		if not title:
-			for addedEpisode in addedEpisodes:
-				if addedEpisode[0] == season and addedEpisode[1] == episode and addedEpisode[
-					3] == sender.lower() and int(start_unixtime) - (int(STBHelpers.getEPGTimeSpan()) * 60) <= \
-						addedEpisode[4] <= int(start_unixtime) + (int(STBHelpers.getEPGTimeSpan()) * 60):
-					result = True
-					break
-		else:
-			for addedEpisode in addedEpisodes:
-				if ((addedEpisode[0] == season and addedEpisode[1] == episode) or addedEpisode[2] == title) and \
-						addedEpisode[3] == sender.lower() and int(start_unixtime) - (
-						int(STBHelpers.getEPGTimeSpan()) * 60) <= addedEpisode[4] <= int(start_unixtime) + (
-						int(STBHelpers.getEPGTimeSpan()) * 60):
-					result = True
-					break
+		sender = sender.lower()
+		epgTimeSpan = int(STBHelpers.getEPGTimeSpan()) * 60
+		episodeStart = int(start_unixtime)
+		earliestStart = episodeStart - epgTimeSpan
+		latestStart = episodeStart + epgTimeSpan
 
-		return result
+		for addedEpisode in addedEpisodes:
+			if addedEpisode[3] != sender:
+				continue
+			if not (earliestStart <= addedEpisode[4] <= latestStart):
+				continue
+			if addedEpisode[0] == season and addedEpisode[1] == episode:
+				return True
+			if title and addedEpisode[2] == title:
+				return True
+
+		return False
 
 	def countSelectedTransmissionForTimerCreation(self):
 		result = 0
@@ -516,79 +521,73 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 			recordDirectories = database.getRecordDirectories(config.plugins.serienRec.savetopath.value)
 			for directory in recordDirectories:
 				SRLogger.writeLog("  ' %s '" % directory, True)
-				os.path.exists(directory)
 			SRLogger.writeLog("\n", True)
 		except:
 			SRLogger.writeLog("Es konnten nicht alle Aufnahmeverzeichnisse gefunden werden", True)
+
+		# values which are valid for the whole marker - read them once, not per transmission
+		marginBeforeGlobal = config.plugins.serienRec.margin_before.value
+		marginAfterGlobal = config.plugins.serienRec.margin_after.value
+		forceManualRecording = config.plugins.serienRec.forceManualRecording.value
+		preferMainBouquet = config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value
+		tags = database.getTags(fsid)
+		addToDatabase = database.getAddToDatabase(fsid)
+		kindOfTimer = database.getKindOfTimer(fsid, config.plugins.serienRec.kindOfTimer.value)
+		epgSeriesName = database.getMarkerEPGName(fsid)
+		timerSeriesName = database.getMarkerTimerName(fsid)
+		(NoOfRecords, preferredChannel, useAlternativeChannel) = database.getPreferredMarkerChannels(fsid,
+			config.plugins.serienRec.useAlternativeChannel.value, config.plugins.serienRec.NoOfRecords.value)
+
+		# channel and season based values - a marker usually has many transmissions per channel and season
+		margins = {}
+		vpsByChannel = {}
+		autoAdjustByChannel = {}
+		dirNames = {}
 
 		for serien_name, sender, start_unixtime, end_unixtime, staffel, episode, title, status, addedType, seasonAllowed  in sendetermine:
 			if int(status) == 1:
 				# initialize strings
 				seasonEpisodeString = "S%sE%s" % (str(staffel).zfill(2), str(episode).zfill(2))
 				label_serie = "%s - %s - %s" % (serien_name, seasonEpisodeString, title)
+				# for S00E00 the title is needed to identify an episode
+				(staffelArg, episodeArg, titleArg) = getEpisodeMatchArgs(episode, staffel, title)
 
 				# setze die vorlauf/nachlauf-zeit
-				(margin_before, margin_after) = database.getMargins(fsid, sender,
-				                                                         config.plugins.serienRec.margin_before.value,
-				                                                         config.plugins.serienRec.margin_after.value)
+				if sender not in margins:
+					margins[sender] = database.getMargins(fsid, sender, marginBeforeGlobal, marginAfterGlobal)
+				(margin_before, margin_after) = margins[sender]
 				start_unixtime = int(start_unixtime) - (int(margin_before) * 60)
 				end_unixtime = int(end_unixtime) + (int(margin_after) * 60)
 
 				# get VPS settings for channel
-				vpsSettings = database.getVPS(fsid, sender)
-
-				# get tags from marker
-				tags = database.getTags(fsid)
-
-				# get addToDatabase for marker
-				addToDatabase = database.getAddToDatabase(fsid)
+				if sender not in vpsByChannel:
+					vpsByChannel[sender] = database.getVPS(fsid, sender)
+				vpsSettings = vpsByChannel[sender]
 
 				# get autoAdjust for marker
-				autoAdjust = database.getAutoAdjust(fsid, sender)
+				if sender not in autoAdjustByChannel:
+					autoAdjustByChannel[sender] = database.getAutoAdjust(fsid, sender)
+				autoAdjust = autoAdjustByChannel[sender]
 
-				# get kind of timer for marker
-				kindOfTimer = database.getKindOfTimer(fsid, config.plugins.serienRec.kindOfTimer.value)
-
-				# get alternative epg series name
-				epgSeriesName = database.getMarkerEPGName(fsid)
-
-				# get alternative timer series name
-				timerSeriesName = database.getMarkerTimerName(fsid)
-
-				(dirname, dirname_serie) = getDirname(database, serien_name, fsid, staffel)
-
-				(NoOfRecords, preferredChannel, useAlternativeChannel) = database.getPreferredMarkerChannels(
-					fsid, config.plugins.serienRec.useAlternativeChannel.value,
-					config.plugins.serienRec.NoOfRecords.value)
+				# the recordings directory only depends on the season
+				if staffel not in dirNames:
+					dirNames[staffel] = getDirname(database, serien_name, fsid, staffel)
+				(dirname, dirname_serie) = dirNames[staffel]
 
 				params = (serien_name, sender, start_unixtime, margin_before, margin_after, end_unixtime,
 				          label_serie, staffel, episode, title, dirname, preferredChannel,
 				          bool(useAlternativeChannel), vpsSettings, tags, addToDatabase, autoAdjust, epgSeriesName, timerSeriesName, kindOfTimer)
 
 				timerExists = False
-				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
+				if preferMainBouquet:
 					(primary_bouquet_active, secondary_bouquet_active) = database.isBouquetActive(sender)
-					if str(episode).isdigit():
-						if int(episode) == 0:
-							(count_manually, count_primary_bouquet, count_secondary_bouquet) = database.getNumberOfTimersByBouquet(fsid, str(staffel), str(episode), title)
-						else:
-							(count_manually, count_primary_bouquet, count_secondary_bouquet) = database.getNumberOfTimersByBouquet(fsid, str(staffel), str(episode))
-					else:
-						(count_manually, count_primary_bouquet, count_secondary_bouquet) = database.getNumberOfTimersByBouquet(fsid, str(staffel), str(episode))
+					(count_manually, count_primary_bouquet, count_secondary_bouquet) = database.getNumberOfTimersByBouquet(fsid, staffelArg, episodeArg, titleArg)
 					if count_manually >= NoOfRecords or (count_primary_bouquet >= NoOfRecords or (secondary_bouquet_active and count_secondary_bouquet >= NoOfRecords) or (primary_bouquet_active and count_primary_bouquet >= NoOfRecords)):
 						timerExists = True
 				else:
 					# überprüft anhand des Seriennamen, Season und Episode ob, die Serie bereits auf der HDD existiert
-					if str(episode).isdigit():
-						if int(episode) == 0:
-							bereits_vorhanden = database.getNumberOfTimers(fsid, str(staffel), str(episode), title, searchOnlyActiveTimers=True)
-							bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, title)
-						else:
-							bereits_vorhanden = database.getNumberOfTimers(fsid, str(staffel), str(episode), searchOnlyActiveTimers=True)
-							bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False)
-					else:
-						bereits_vorhanden = database.getNumberOfTimers(fsid, str(staffel), str(episode), searchOnlyActiveTimers=True)
-						bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False)
+					bereits_vorhanden = database.getNumberOfTimers(fsid, staffelArg, episodeArg, titleArg, searchOnlyActiveTimers=True)
+					bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, titleArg)
 
 					if (bereits_vorhanden >= NoOfRecords) or (bereits_vorhanden_HDD >= NoOfRecords):
 						timerExists = True
@@ -598,7 +597,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 				else:
 					SRLogger.writeLog("' %s ' → Staffel/Episode bereits vorhanden ' %s '" % (
 						serien_name, seasonEpisodeString))
-					(TimerDone, onTimer, offTimer) = serienRecSendeTermine.createTimer(database, filterMode, wlid, fsid, params, config.plugins.serienRec.forceManualRecording.value)
+					(TimerDone, onTimer, offTimer) = serienRecSendeTermine.createTimer(database, filterMode, wlid, fsid, params, forceManualRecording)
 
 				activatedTimer += onTimer
 				deactivatedTimer += offTimer
@@ -706,20 +705,8 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 
 		print("[SerienRecorder] suche ' %s '" % self.seriesName)
 		self['title'].setText("Suche ' %s '" % self.seriesName)
-		print(self.seriesWLID)
 
-		if self.filterMode == 0:
-			webChannels = []
-		elif self.filterMode == 1:
-			webChannels = self.database.getActiveChannels()
-		else:
-			webChannels = self.database.getMarkerChannels(self.seriesFSID)
-
-		try:
-			transmissions = SeriesServer().doGetTransmissions(self.seriesWLID, 0, webChannels)
-		except:
-			transmissions = None
-		self.resultsEvents(transmissions)
+		self.resultsEvents(self.fetchTransmissions())
 
 	def keyBlue(self):
 		from .SerienRecorderTimerListScreen import serienRecTimerListScreen

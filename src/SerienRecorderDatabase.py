@@ -214,10 +214,7 @@ class SRDatabase:
 
 	@staticmethod
 	def hasColumn(rows, columnName):
-		if [item for item in rows if item[1] == columnName]:
-			return True
-		else:
-			return False
+		return any(item[1] == columnName for item in rows)
 
 	def update(self, version):
 		"""
@@ -758,14 +755,11 @@ class SRDatabase:
 		cur.close()
 
 	def getTimerConflicts(self):
-		conflicts = []
 		cur = self._srDBConn.cursor()
 		cur.execute("SELECT * FROM TimerKonflikte ORDER BY StartZeitstempel")
 		rows = cur.fetchall()
-		for row in rows:
-			conflicts.append(row)
 		cur.close()
-		return conflicts
+		return rows
 
 	def removeMovieMarkers(self):
 		cur = self._srDBConn.cursor()
@@ -1037,17 +1031,13 @@ class SRDatabase:
 		cur.close()
 
 	def getTimer(self, dayOffset):
-		timer = []
 		cur = self._srDBConn.cursor()
 		dayOffsetInSeconds = dayOffset * 86400
 		sql = "SELECT fsID, StartZeitstempel, LOWER(webChannel) FROM AngelegteTimer WHERE (StartZeitstempel >= STRFTIME('%s', CURRENT_DATE)+?) AND (StartZeitstempel < (STRFTIME('%s', CURRENT_DATE)+?+86399))"
 		cur.execute(sql, (dayOffsetInSeconds, dayOffsetInSeconds))
 		rows = cur.fetchall()
-		for row in rows:
-			(fsID, startTimestamp, webChannel) = row
-			timer.append((fsID, startTimestamp, webChannel))
 		cur.close()
-		return timer
+		return rows
 
 	def addMarker(self, url, name, info, fsID, boxID, markerType):
 		result = False
@@ -1410,15 +1400,11 @@ class SRDatabase:
 		return serviceRefs
 
 	def getActiveChannels(self):
-		channels = []
 		cur = self._srDBConn.cursor()
 		cur.execute("SELECT WebChannel FROM Channels WHERE Erlaubt=1 ORDER BY LOWER(WebChannel)")
 		rows = cur.fetchall()
-		for row in rows:
-			(webChannel,) = row
-			channels.append(webChannel)
 		cur.close()
-		return channels
+		return [row[0] for row in rows]
 
 	def getSTBChannelRef(self, channel):
 		cur = self._srDBConn.cursor()
@@ -1484,7 +1470,7 @@ class SRDatabase:
 		if row:
 			(allChannels, markerID) = row
 
-		if bool(allChannels) == True or filterMode == 1:
+		if allChannels or filterMode == 1:
 			cur.execute("SELECT WebChannel, STBChannel, ServiceRef, alternativSTBChannel, alternativServiceRef, Erlaubt FROM Channels WHERE LOWER(WebChannel)=?", (channel.lower(),))
 		else:
 			cur.execute("SELECT WebChannel, STBChannel, ServiceRef, alternativSTBChannel, alternativServiceRef, Erlaubt FROM Channels, SenderAuswahl WHERE LOWER(WebChannel)=? AND LOWER(SenderAuswahl.ErlaubterSender)=? AND SenderAuswahl.ID=?", (channel.lower(), channel.lower(), markerID))
@@ -1521,18 +1507,14 @@ class SRDatabase:
 		return channels
 
 	def getChannels(self, sortByName = False):
-		channels = []
 		cur = self._srDBConn.cursor()
 		if sortByName:
 			cur.execute("SELECT WebChannel, STBChannel, ServiceRef, alternativSTBChannel, alternativServiceRef, Erlaubt FROM Channels ORDER BY LOWER(WebChannel)")
 		else:
 			cur.execute("SELECT WebChannel, STBChannel, ServiceRef, alternativSTBChannel, alternativServiceRef, Erlaubt FROM Channels")
 		rows = cur.fetchall()
-		for row in rows:
-			(webChannel, stbChannel, stbRef, altstbChannel, altstbRef, status) = row
-			channels.append((webChannel, stbChannel, stbRef, altstbChannel, altstbRef, status))
 		cur.close()
-		return channels
+		return rows
 
 	def getChannelPairs(self):
 		cur = self._srDBConn.cursor()
@@ -1574,14 +1556,27 @@ class SRDatabase:
 			cur.execute("SELECT ID, Serie, Url, AlleStaffelnAb, alleSender, AnzahlWiederholungen, AbEpisode, excludedWeekdays, skipSeriesServer, type, fsID, forceRecording FROM SerienMarker WHERE fsID IN(%s) ORDER BY Serie" % ','.join('?' * len(seriesFilter)), seriesFilter)
 
 		rows = cur.fetchall()
+
+		# Prefetch the STB activation and the channel assignment of all markers with
+		# two queries instead of running one query for every single marker
+		cur.execute("SELECT ID, ErlaubteSTB FROM STBAuswahl")
+		markerStatus = {}
+		for (markerID, allowedSTB) in cur.fetchall():
+			# First row wins, like the fetchone() of the old per marker query
+			if markerID not in markerStatus:
+				markerStatus[markerID] = allowedSTB
+		cur.execute("SELECT ID, ErlaubterSender FROM SenderAuswahl ORDER BY ID, LOWER(ErlaubterSender)")
+		markerChannels = {}
+		for (markerID, allowedChannel) in cur.fetchall():
+			markerChannels.setdefault(markerID, []).append(allowedChannel)
+
+		stbBit = 1 << (int(boxID) - 1)
 		for row in rows:
 			(ID, serie, url, AlleStaffelnAb, alleSender, AnzahlWiederholungen, AbEpisode, excludedWeekdays, skipSeriesServer, markerType, fsID, forceRecording) = row
 			enabled = True
-			cur.execute("SELECT ErlaubteSTB FROM STBAuswahl WHERE ID=?", [ID])
-			rowSTB = cur.fetchone()
-			if rowSTB:
-				(ErlaubteSTB,) = rowSTB
-				if ErlaubteSTB is not None and not (ErlaubteSTB & (1 << (int(boxID) - 1))):
+			if ID in markerStatus:
+				ErlaubteSTB = markerStatus[ID]
+				if ErlaubteSTB is not None and not (ErlaubteSTB & stbBit):
 					enabled = False
 			else:
 				cur.execute("INSERT INTO STBAuswahl (ID, ErlaubteSTB) VALUES (?,?)", (ID, 0xFFFF))
@@ -1589,7 +1584,9 @@ class SRDatabase:
 			if alleSender:
 				channels = ['Alle', ]
 			else:
-				channels = self.getMarkerChannels(fsID, False)
+				# A marker without channel assignment keeps an empty channel list
+				# (this is what getMarkerChannels(fsID, False) returned before)
+				channels = list(markerChannels.get(ID, ()))
 
 			if AlleStaffelnAb == -2:  # 'Manuell'
 				seasons = [AlleStaffelnAb, ]
@@ -1667,7 +1664,7 @@ class SRDatabase:
 		cur = self._cursor if self._cursor else self._srDBConn.cursor()
 		for row_id in row_ids:
 			print("[SerienRecorder] RemoveTimers: Row ID [%d]" % row_id)
-			cur.execute("DELETE FROM AngelegteTimer WHERE ROWID=?", [row_id])
+		cur.executemany("DELETE FROM AngelegteTimer WHERE ROWID=?", [(row_id, ) for row_id in row_ids])
 		if not self._cursor:
 			cur.close()
 
@@ -1696,15 +1693,11 @@ class SRDatabase:
 		cur.close()
 
 	def getDeactivatedTimers(self):
-		timers = []
 		cur = self._srDBConn.cursor()
 		cur.execute("SELECT Serie, fsID, Staffel, Episode, Titel, StartZeitstempel, ServiceRef, webChannel, EventID FROM AngelegteTimer WHERE TimerAktiviert=0 AND StartZeitstempel>=?", [int(time.time())])
 		rows = cur.fetchall()
-		for row in rows:
-			(serien_name, serien_fsid, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit) = row
-			timers.append((serien_name, serien_fsid, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit))
 		cur.close()
-		return timers
+		return rows
 
 	def activateTimer(self, fsID, season, episode, title, startUnixtime, stbRef, channel, eit):
 		cur = self._srDBConn.cursor()
@@ -1731,15 +1724,11 @@ class SRDatabase:
 # ----------------------------------------------------------------------------------------------------------------------
 
 	def getUndoTimer(self):
-		timers = []
 		cur = self._srDBConn.cursor()
 		cur.execute("SELECT ROWID, series, season, episode, title, fsid, STRFTIME('%d.%m.%Y - %H:%M', created) as created FROM undolog_timer ORDER BY created DESC")
 		rows = cur.fetchall()
-		for row in rows:
-			(row_id, series_name, season, episode, title, fsID, created) = row
-			timers.append((row_id, series_name, season, episode, title, fsID, created))
 		cur.close()
-		return timers
+		return rows
 
 	def deleteUndoTimer(self, row_id):
 		cur = self._srDBConn.cursor()
@@ -1858,27 +1847,21 @@ class SRTempDatabase:
 		return result
 
 	def getTransmissionsOrderedByNumberOfRecordings(self, numberOfRecordings):
-		result = []
 		cur = self._tempDBConn.cursor()
 		cur.execute("SELECT * FROM (SELECT SerieName, wlID, fsID, type, Staffel, Episode, Title, COUNT(*) AS Anzahl FROM GefundeneFolgen WHERE AnzahlAufnahmen>? GROUP BY wlID, Staffel, Episode, Title ORDER BY Staffel, LENGTH(Episode), Episode ASC) ORDER BY Anzahl", [numberOfRecordings])
 		rows = cur.fetchall()
-		for row in rows:
-			result.append(row)
 		cur.close()
-		return result
+		return rows
 
 	def getTransmissionsToCreateTimer(self, fsID, season, episode, title = None):
-		result = []
 		cur = self._tempDBConn.cursor()
 		if title:
 			cur.execute("SELECT * FROM GefundeneFolgen WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND LOWER(Title)=? AND StartTime>=CurrentTime ORDER BY StartTime", (fsID, str(season).lower(), str(episode).lower(), title.lower()))
 		else:
 			cur.execute("SELECT * FROM GefundeneFolgen WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND StartTime>=CurrentTime ORDER BY StartTime", (fsID, str(season).lower(), str(episode).lower()))
 		rows = cur.fetchall()
-		for row in rows:
-			result.append(row)
 		cur.close()
-		return result
+		return rows
 
 	def removeTransmission(self, fsID, season, episode, title, startUnixtime, stbRef):
 		cur = self._tempDBConn.cursor()

@@ -29,6 +29,19 @@ from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderMarkerSetupScreen import serienRecMarkerSetup
 
+# The popup entries use the same two images for every row - loadPNG() decodes the
+# file on every call, so the paths and the loaded PNGs are cached here.
+SERIENREC_MAIN_PATH = os.path.dirname(__file__)
+IMAGE_PLUS = "%s/images/plus.png" % SERIENREC_MAIN_PATH
+IMAGE_MINUS = "%s/images/minus.png" % SERIENREC_MAIN_PATH
+
+_pngCache = {}
+
+def getPNG(filename):
+	if filename not in _pngCache:
+		_pngCache[filename] = loadPNG(filename)
+	return _pngCache[filename]
+
 class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 	def __init__(self, session, toBeSelect=None):
 		serienRecBaseScreen.__init__(self, session)
@@ -287,14 +300,19 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		if len(self.markerList) != 0:
 			self.chooseMenuList.setList(list(map(self.buildList, self.markerList)))
 			if self.selected_serien_fsid:
-				try:
-					idx = list(zip(*self.markerList))[13].index(self.selected_serien_fsid)
+				idx = self.getMarkerIndex(self.selected_serien_fsid)
+				if idx is not None:
 					self['menu_list'].moveToIndex(idx)
-				except Exception:
-					pass
 			self.loading = False
 			self.setMenuKeyText()
 			self.getCover()
+
+	def getMarkerIndex(self, serien_fsid):
+		# The FSID is at index 13 of a marker entry
+		for idx, marker in enumerate(self.markerList):
+			if marker[13] == serien_fsid:
+				return idx
+		return None
 
 	@staticmethod
 	def getMarkerList(database):
@@ -390,8 +408,10 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		infoText = "Wdh./Vorl./Nachl.: %s / %s / %s" % (int(AnzahlAufnahmen) - 1, int(Vorlaufzeit), int(Nachlaufzeit))
 		folderText = "Dir: %s" % AufnahmeVerzeichnis
 
+		markerNameInset = int(config.plugins.serienRec.markerNameInset.value)
+
 		entries = [entry,
-			(eListboxPythonMultiContent.TYPE_TEXT, int(config.plugins.serienRec.markerNameInset.value), 3, (410 + self.columnWidth) * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, serie, serieColor, serieColor),
+			(eListboxPythonMultiContent.TYPE_TEXT, markerNameInset, 3, (410 + self.columnWidth) * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, serie, serieColor, serieColor),
 			(eListboxPythonMultiContent.TYPE_TEXT, (470 + self.columnWidth) * skinFactor, 3, (380 + self.columnWidth) * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, info, serieColor, serieColor),
 			(eListboxPythonMultiContent.TYPE_TEXT, 40, 29 * skinFactor, (410 + self.columnWidth) * skinFactor, 18 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, staffelText, foregroundColor, foregroundColor),
 			(eListboxPythonMultiContent.TYPE_TEXT, (470 + self.columnWidth) * skinFactor, 29 * skinFactor, (380 + self.columnWidth) * skinFactor, 18 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, senderText, foregroundColor, foregroundColor),
@@ -413,23 +433,28 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			from .SerienRecorderAutoCheckScreen import serienRecRunAutoCheckScreen
 			self.session.openWithCallback(self.readSerienMarker, serienRecRunAutoCheckScreen, False)
 
+	@staticmethod
+	def setListMode(liste, index, mode):
+		# The entries of the popup lists are tuples, so they have to be
+		# converted to lists before the mode (index 1) can be changed
+		liste[index] = list(liste[index])
+		liste[index][1] = mode
+
+	def updatePopupList(self, liste):
+		self.chooseMenuList_popup.setList(list(map(self.buildList2, liste)))
+
 	def keyOK(self):
 		if self.modus in ("popup_list", "popup_list2") and self['popup_list'].getCurrent() is None:
 			return
 
 		if self.modus == "popup_list":	# Staffel
 			self.selected_serien_fsid = self['menu_list'].getCurrent()[0][13]
-			select_staffel = self['popup_list'].getCurrent()[0][0]
-			select_mode = self['popup_list'].getCurrent()[0][1]
-			select_index = self['popup_list'].getCurrent()[0][2]
-			print(select_staffel, select_mode)
-			if select_mode == 0:
-				select_mode = 1
-			else:
-				select_mode = 0
+			select_staffel, select_mode, select_index = self['popup_list'].getCurrent()[0]
+			print("[SerienRecorder] keyOK: Staffel [%s] Mode [%s]" % (str(select_staffel), str(select_mode)))
 
-			self.staffel_liste[select_index] = list(self.staffel_liste[select_index])
-			self.staffel_liste[select_index][1] = select_mode
+			# Toggle the selection of the current row
+			select_mode = 1 - select_mode
+			self.setListMode(self.staffel_liste, select_index, select_mode)
 
 			if select_mode == 1:
 				deselectRange = None
@@ -448,46 +473,37 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 
 				if deselectRange:
 					for index in deselectRange:
-						self.staffel_liste[index] = list(self.staffel_liste[index])
-						self.staffel_liste[index][1] = 0
+						self.setListMode(self.staffel_liste, index, 0)
 
-				if select_index == 0 or select_index == 1 or select_index == 4:  # 'Manuell', 'Alle' or '0'
+				if select_index in (0, 1, 4):  # 'Manuell', 'Alle' or '0'
 					for index in range((5 if select_index == 4 else 4), len(self.staffel_liste)):
 						# Disable all other season rows
-						self.staffel_liste[index] = list(self.staffel_liste[index])
-						self.staffel_liste[index][1] = 0
+						self.setListMode(self.staffel_liste, index, 0)
 
 				if select_index >= 3:	# Any season
 					for index in [0, 1]:
 						# Disable 'Manuell' and 'Alle'
-						self.staffel_liste[index] = list(self.staffel_liste[index])
-						self.staffel_liste[index][1] = 0
+						self.setListMode(self.staffel_liste, index, 0)
 
-			self.chooseMenuList_popup.setList(list(map(self.buildList2, self.staffel_liste)))
+			self.updatePopupList(self.staffel_liste)
 		elif self.modus == "popup_list2":	# Sender
 			self.selected_serien_fsid = self['menu_list'].getCurrent()[0][13]
-			select_sender = self['popup_list'].getCurrent()[0][0]
-			select_mode = self['popup_list'].getCurrent()[0][1]
-			select_index = self['popup_list'].getCurrent()[0][2]
-			print(select_sender, select_mode)
-			if select_mode == 0:
-				select_mode = 1
-			else:
-				select_mode = 0
-			self.sender_liste[select_index] = list(self.sender_liste[select_index])
-			self.sender_liste[select_index][1] = select_mode
+			select_sender, select_mode, select_index = self['popup_list'].getCurrent()[0]
+			print("[SerienRecorder] keyOK: Sender [%s] Mode [%s]" % (str(select_sender), str(select_mode)))
+
+			# Toggle the selection of the current row
+			select_mode = 1 - select_mode
+			self.setListMode(self.sender_liste, select_index, select_mode)
+
 			if select_mode == 1:
 				if select_index == 0:	# 'Alle'
 					# Disable any other channels
 					for index in range(1, len(self.sender_liste)):
-						# Disable all other season rows
-						self.sender_liste[index] = list(self.sender_liste[index])
-						self.sender_liste[index][1] = 0
+						self.setListMode(self.sender_liste, index, 0)
 				if select_index >= 1:  	# Any channel
 					# Disable 'Alle'
-					self.sender_liste[0] = list(self.sender_liste[0])
-					self.sender_liste[0][1] = 0
-			self.chooseMenuList_popup.setList(list(map(self.buildList2, self.sender_liste)))
+					self.setListMode(self.sender_liste, 0, 0)
+			self.updatePopupList(self.sender_liste)
 		else:
 			self.staffelSelect()
 
@@ -535,19 +551,18 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			if mode_list.count(1) == 0:
 				mode_list[0] = 1
 			self.staffel_liste = list(zip(staffeln, mode_list, index_list))
-			self.chooseMenuList_popup.setList(list(map(self.buildList2, self.staffel_liste)))
+			self.updatePopupList(self.staffel_liste)
 
 	@staticmethod
 	def buildList2(entry):
 		(staffel, mode, index) = entry
-		serienRecMainPath = os.path.dirname(__file__)
 		if int(mode) == 0:
-			imageMode = "%s/images/minus.png" % serienRecMainPath
+			imageMode = IMAGE_MINUS
 		else:
-			imageMode = "%s/images/plus.png" % serienRecMainPath
+			imageMode = IMAGE_PLUS
 
 		return [entry,
-			(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5, 7 * skinFactor, 30 * skinFactor, 17 * skinFactor, loadPNG(imageMode)),
+			(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5, 7 * skinFactor, 30 * skinFactor, 17 * skinFactor, getPNG(imageMode)),
 			(eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 0, 500 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, str(staffel).zfill(2))
 			]
 
@@ -578,7 +593,7 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 					mode_list[0] = 1
 
 				self.sender_liste = list(zip(activeChannels, mode_list, index_list))
-				self.chooseMenuList_popup.setList(list(map(self.buildList2, self.sender_liste)))
+				self.updatePopupList(self.sender_liste)
 
 	def callTimerAdded(self, answer):
 		if answer:
@@ -808,11 +823,9 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		if self.modus == "menu_list":
 			(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
 			nextFSID = self.database.getNextMarker(serien_name[0].lower())
-			try:
-				idx = list(zip(*self.markerList))[13].index(nextFSID)
+			idx = self.getMarkerIndex(nextFSID)
+			if idx is not None:
 				self['menu_list'].moveToIndex(idx)
-			except Exception:
-				pass
 			self.getCover()
 			self.setMenuKeyText()
 
@@ -820,11 +833,9 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		if self.modus == "menu_list":
 			(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
 			previousFSID = self.database.getPreviousMarker(serien_name[0].lower())
-			try:
-				idx = list(zip(*self.markerList))[13].index(previousFSID)
+			idx = self.getMarkerIndex(previousFSID)
+			if idx is not None:
 				self['menu_list'].moveToIndex(idx)
-			except Exception:
-				pass
 			self.getCover()
 			self.setMenuKeyText()
 

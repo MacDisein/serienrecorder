@@ -403,22 +403,19 @@ class serienRecBaseScreen:
 		from .SerienRecorderWishlistScreen import serienRecWishlistScreen
 		self.session.open(serienRecWishlistScreen)
 
-	def wunschliste(self, seriesID):
-		url = "https://www.wunschliste.de/serie/" + str(seriesID)
+	def openInBrowser(self, url):
 		if OperaBrowserInstalled:
 			self.session.open(HbbTVWindow, url, None)
 		elif DMMBrowserInstalled:
 			self.session.open(Browser, True, url)
 		else:
-			self.session.open(MessageBox, "Um diese Funktion nutzen zu können muss das Plugin '%s' installiert sein." % "Webbrowser", MessageBox.TYPE_INFO, timeout = 10)
+			self.session.open(MessageBox, "Um diese Funktion nutzen zu können muss das Plugin 'Webbrowser' installiert sein.", MessageBox.TYPE_INFO, timeout = 10)
+
+	def wunschliste(self, seriesID):
+		self.openInBrowser("https://www.wunschliste.de/serie/%s" % str(seriesID))
 
 	def showManual(self):
-		if OperaBrowserInstalled:
-			self.session.open(HbbTVWindow, SRMANUALURL, None)
-		elif DMMBrowserInstalled:
-			self.session.open(Browser, True, SRMANUALURL)
-		else:
-			self.session.open(MessageBox, "Um diese Funktion nutzen zu können muss das Plugin '%s' installiert sein." % "Webbrowser", MessageBox.TYPE_INFO, timeout = 10)
+		self.openInBrowser(SRMANUALURL)
 
 	def showAbout(self):
 		from .SerienRecorderAboutScreen import serienRecAboutScreen

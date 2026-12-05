@@ -4,7 +4,7 @@
 
 from .SerienRecorderHelpers import toStr, PY2
 
-import inspect
+import sys
 
 
 # Constants
@@ -18,6 +18,14 @@ try:
 		import xmlrpc.client as xmlrpclib
 except ImportError as ie:
 	xmlrpclib = None
+
+
+def getCallerName():
+	# inspect.stack() creates the complete stack on every call, sys._getframe is much cheaper
+	try:
+		return sys._getframe(2).f_code.co_name
+	except (AttributeError, ValueError):
+		return "unknown"
 
 
 class TimeoutTransport (xmlrpclib.Transport):
@@ -44,7 +52,7 @@ class SeriesServer:
 
 	def __init__(self):
 		# Check dependencies
-		print("[SerienRecorder] SeriesServer init caller function name: [%s]" %	inspect.stack()[1][3])
+		print("[SerienRecorder] SeriesServer init caller function name: [%s]" % getCallerName())
 		if xmlrpclib is not None:
 			t = TimeoutTransport(7)
 			self.server = xmlrpclib.ServerProxy(SERIES_SERVER_BASE_URL + "/cache.php", transport=t)
@@ -61,7 +69,7 @@ class SeriesServer:
 	@staticmethod
 	def getChannelListLastUpdate():
 		remoteChannelListLastUpdated = None
-		print("[SerienRecorder] SeriesServer init caller function name: [%s]" %	inspect.stack()[1][3])
+		print("[SerienRecorder] SeriesServer init caller function name: [%s]" % getCallerName())
 		try:
 			if PY2:
 				import httplib
