@@ -414,6 +414,9 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			self.session.openWithCallback(self.readSerienMarker, serienRecRunAutoCheckScreen, False)
 
 	def keyOK(self):
+		if self.modus in ("popup_list", "popup_list2") and self['popup_list'].getCurrent() is None:
+			return
+
 		if self.modus == "popup_list":	# Staffel
 			self.selected_serien_fsid = self['menu_list'].getCurrent()[0][13]
 			select_staffel = self['popup_list'].getCurrent()[0][0]
@@ -614,7 +617,7 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			serien_info = self['menu_list'].getCurrent()[0][12]
 			(ID, allSeasonsFrom, fromEpisode, timerForSpecials) = self.database.getMarkerSeasonSettings(serien_fsid)
 			seasonList = self.database.getAllowedSeasons(ID, allSeasonsFrom)
-			print("[SerienRecorder] callCleanupTimer", ID, allSeasonsFrom, fromEpisode, timerForSpecials, seasonList)
+			print("[SerienRecorder] callCleanupTimer [%s] [%s] [%s] [%s] [%s]" % (str(ID), str(allSeasonsFrom), str(fromEpisode), str(timerForSpecials), str(seasonList)))
 			numberOfRemovedTimers = self.database.removeTimersBySeason(serien_fsid, allSeasonsFrom, fromEpisode, seasonList, bool(timerForSpecials))
 			self.session.open(MessageBox, "Es wurden %d Timer Einträge für '%s (%s)' aus der Datenbank gelöscht." % (numberOfRemovedTimers, serien_name, serien_info), MessageBox.TYPE_INFO, timeout=10)
 
@@ -671,15 +674,13 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		(ID, AlleStaffelnAb, AbEpisode, TimerForSpecials) = self.database.getMarkerSeasonSettings(self.selected_serien_fsid)
 		if ID:
 			self.database.removeAllMarkerSeasons(self.selected_serien_fsid)
-			liste = self.staffel_liste[1:]
 			print("[SerienRecorder] insertStaffelMarker")
-			#print(liste)
-			liste = list(zip(*liste))
-			#print(liste)
-			if 1 in liste[1]:
+			# staffel_liste = ['Manuell', 'Alle', 'Specials', 'folgende', '0', '1', ...]
+			# Transpose the season rows to get the list of selected modes
+			seasonRows = list(zip(*(self.staffel_liste[1:])))
+			if len(seasonRows) > 1 and 1 in seasonRows[1]:
 				TimerForSpecials = 0
 				AlleStaffelnAb = 999999
-				#staffel_liste = ['Manuell','Alle','Specials','folgende',...]
 				for row in self.staffel_liste:
 					(staffel, mode, index) = row
 					if mode == 1:
@@ -696,12 +697,12 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 						if index == 2:		#'Specials'
 							TimerForSpecials = 1
 						if index == 3:		#'folgende'
-							liste = self.staffel_liste[5:]
-							liste.reverse()
-							liste = list(zip(*liste))
-							if 1 in liste[1]:
-								idx = liste[1].index(1)
-								AlleStaffelnAb = liste[0][idx]
+							# The highest selected season is the 'ab' season
+							fromSeasonRows = list(zip(*(self.staffel_liste[5:])))
+							if len(fromSeasonRows) > 1:
+								seasonModes = fromSeasonRows[1][::-1]
+								if 1 in seasonModes:
+									AlleStaffelnAb = fromSeasonRows[0][::-1][seasonModes.index(1)]
 						if index > 4:
 							if staffel != AlleStaffelnAb:
 								self.database.setMarkerSeason(ID, staffel)
@@ -728,10 +729,10 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		alleSender = 0
 		self.database.removeAllMarkerChannels(self.selected_serien_fsid)
 		markerID = self.database.getMarkerID(self.selected_serien_fsid)
-		liste = self.sender_liste[1:]
-		liste = list(zip(*liste))
+		# Transpose the channel rows to check if any channel (or 'Alle') is selected
+		channelRows = list(zip(*(self.sender_liste[1:])))
 		data = []
-		if 1 in liste[1]:
+		if len(channelRows) > 1 and 1 in channelRows[1]:
 			for row in self.sender_liste:
 				(sender, mode, index) = row
 				if (index == 0) and (mode == 1):		# 'Alle'

@@ -31,6 +31,9 @@ PY2 = sys.version_info[0] == 2
 PY3 = sys.version_info[0] == 3
 PY3_4 = sys.version_info[0] == 3 and sys.version_info[1] >= 4
 
+# One line of /etc/enigma2/settings with a SerienRecorder option
+SETTINGS_LINE_REGEX = re.compile(r'\Aconfig\.plugins\.serienRec\..*?=.*?\Z', re.S)
+
 def toBinary(s):
 	if PY3 and isinstance(s, str):
 		return s.encode('utf-8')
@@ -53,13 +56,14 @@ def findZeroBitsOffsets(n):
 	return zero_bit_indices
 
 def doReplaces(txt):
-	non_allowed_characters = "/.\\:*?<>|\"'"
-	cleanedString = ''
+	"""Replaces all characters that are not allowed in file and directory names."""
+	if not txt:
+		return ''
 
-	for c in txt:
-		if c in non_allowed_characters or ord(c) < 32:
-			c = "_"
-		cleanedString += c
+	non_allowed_characters = "/.\\:*?<>|\"'"
+	# One pass over the string, joining at the end is much faster than appending
+	# character by character for long titles
+	cleanedString = ''.join([c if c not in non_allowed_characters and ord(c) >= 32 else "_" for c in txt])
 
 	cleanedString = cleanedString.replace('&amp;','&').replace('&apos;',"'").replace('&gt;','>').replace('&lt;','<').replace('&quot;','"')
 	cleanedString = re.sub(r"\[.*\]", "", cleanedString).strip()
@@ -89,7 +93,7 @@ def getKindOfTimerChoices():
 	from RecordTimer import RecordTimerEntry
 	from ServiceReference import ServiceReference
 	dummyTimerObject = RecordTimerEntry(ServiceReference("1:0:1:0:0:0:0:0:0:0"), 0, 0, None, None, 0)
-	print("[SerienRecorder] RecordTimerEntry attributes", dir(dummyTimerObject))
+	print("[SerienRecorder] RecordTimerEntry attributes %s" % str(dir(dummyTimerObject)))
 
 	kindOfTimerChoices = [("0", "Aufnehmen")]
 	if hasattr(dummyTimerObject, 'justplay'):
@@ -194,7 +198,7 @@ def createBackup(isManualAutoCheck):
 	if config.plugins.serienRec.deleteBackupFilesOlderThan.value > 0:
 		SRLogger.writeLog("\nEntferne alte Backup-Dateien und erzeuge neues Backup.", True)
 		now = time.time()
-		logFolderPattern = re.compile('\d{4}\d{2}\d{2}\d{2}\d{2}')
+		logFolderPattern = re.compile(r'\d{4}\d{2}\d{2}\d{2}\d{2}')
 		for root, dirs, files in os.walk(config.plugins.serienRec.BackupPath.value, topdown=False):
 			for name in dirs:
 				if logFolderPattern.match(name) and os.stat(os.path.join(root, name)).st_ctime < (now - config.plugins.serienRec.deleteBackupFilesOlderThan.value * 24 * 60 * 60):
@@ -230,7 +234,7 @@ def createBackup(isManualAutoCheck):
 			for filename in os.listdir(backup_path):
 				os.chmod(os.path.join(backup_path, filename), 0o777)
 		except Exception as e:
-			print("[SerienRecorder] Failed to create backup", e)
+			print("[SerienRecorder] Failed to create backup: %s" % str(e))
 			SRLogger.writeLog("Backup konnte nicht erstellt werden: " + str(e), True)
 
 	print("[SerienRecorder] Backup created")
@@ -255,7 +259,7 @@ def createCompressedBackup(isManualAutoCheck):
 	if config.plugins.serienRec.deleteBackupFilesOlderThan.value > 0:
 		SRLogger.writeLog("\nEntferne alte Backup-Dateien und erzeuge neues Backup.", True)
 		now = time.time()
-		logFilePattern = re.compile('\d{4}\d{2}\d{2}\d{2}\d{2}-SerienRecorder-Backup')
+		logFilePattern = re.compile(r'\d{4}\d{2}\d{2}\d{2}\d{2}-SerienRecorder-Backup')
 		for filename in os.listdir(backup_path):
 			if logFilePattern.match(filename) and filename.endswith("tar.gz") and os.stat(os.path.join(backup_path, filename)).st_ctime < (now - config.plugins.serienRec.deleteBackupFilesOlderThan.value * 24 * 60 * 60):
 				os.remove(os.path.join(backup_path, filename))
@@ -291,7 +295,7 @@ def createCompressedBackup(isManualAutoCheck):
 				if fileExists(htmlFilePath):
 					tar.add(htmlFilePath)
 		except Exception as e:
-			print("[SerienRecorder] Failed to create backup", e)
+			print("[SerienRecorder] Failed to create backup: %s" % str(e))
 			SRLogger.writeLog("Backup konnte nicht erstellt werden: " + str(e), True)
 
 	print("[SerienRecorder] Compressed backup created")
@@ -333,7 +337,7 @@ def getDirname(database, serien_name, serien_fsid, staffel):
 		isCreateSeasonSubDir = config.plugins.serienRec.seasonsubdir.value
 
 	if dirname:
-		if not re.search('.*?/\Z', dirname):
+		if not re.search(r'.*?/\Z', dirname):
 			dirname = "%s/" % dirname
 		dirname_serie = dirname
 		if (seasonsubdir == -1) and isCreateSeasonSubDir or (seasonsubdir == 1):
@@ -588,13 +592,18 @@ class STBHelpers:
 		if fileExists(dirname):
 			serien_name = doReplaces(serien_name)
 			if title is None:
-				searchString = '(%s){1}(\s|-)+(%s(?:\s.*|\.)){1}(ts|mkv|avi|mp4|divx|xvid|mpg|mov)$' % (re.escape(serien_name), re.escape(seasonEpisodeString))
+				searchString = r'(%s){1}(\s|-)+(%s(?:\s.*|\.)){1}(ts|mkv|avi|mp4|divx|xvid|mpg|mov)$' % (re.escape(serien_name), re.escape(seasonEpisodeString))
 			else:
 				title = doReplaces(title)
-				searchString = '(%s){1}(\s|-)+(%s(?:\s.*|\.)){1}(%s\.){1}(ts|mkv|avi|mp4|divx|xvid|mpg|mov)$' % (re.escape(serien_name), re.escape(seasonEpisodeString), re.escape(title))
-			filenames = os.listdir(dirname)
+				searchString = r'(%s){1}(\s|-)+(%s(?:\s.*|\.)){1}(%s\.){1}(ts|mkv|avi|mp4|divx|xvid|mpg|mov)$' % (re.escape(serien_name), re.escape(seasonEpisodeString), re.escape(title))
+			episodeRegex = re.compile(searchString)
+			try:
+				filenames = os.listdir(dirname)
+			except OSError:
+				# Directory vanished or is not readable
+				return count
 			for filename in filenames:
-				if re.search(searchString, filename):
+				if episodeRegex.search(filename):
 					count += 1
 					if stopAfterFirstHit:
 						break
@@ -641,21 +650,20 @@ class STBHelpers:
 	@classmethod
 	def getmac(cls, interface):
 		try:
-			mac = open('/sys/class/net/' + interface + '/address').readline()
-		except:
+			# The file handle has to be closed, getmac() is called for every encryption
+			with open('/sys/class/net/' + interface + '/address') as macFile:
+				mac = macFile.readline()
+		except (IOError, OSError):
 			mac = "00:00:00:00:00:00"
 		return mac[0:17]
 
 	@classmethod
 	def saveEnigmaSettingsToFile(cls, path):
-		writeConfFile = open(os.path.join(path, "Config.backup"), "w")
-		readSettings = open("/etc/enigma2/settings", "r")
-		for rawData in readSettings.readlines():
-			data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
-			if data:
-				writeConfFile.write(rawData)
-		writeConfFile.close()
-		readSettings.close()
+		with open(os.path.join(path, "Config.backup"), "w") as writeConfFile:
+			with open("/etc/enigma2/settings", "r") as readSettings:
+				for rawData in readSettings:
+					if SETTINGS_LINE_REGEX.match(rawData.rstrip()):
+						writeConfFile.write(rawData)
 
 	@classmethod
 	def createDirectory(cls, serien_fsid, markerType, dirname, dirname_serie, cover_only=False):
@@ -775,9 +783,12 @@ class STBHelpers:
 		if len(sp) > 6:
 			namespace = sp[6]
 
-		f = open(cifile, "r")
-		assignments = f.read()
-		f.close()
+		try:
+			with open(cifile, "r") as ciFile:
+				assignments = ciFile.read()
+		except (IOError, OSError):
+			# Unreadable CI configuration - treat it like "no CI assigned"
+			return -1
 		if assignments.find(serviceref) != -1:
 			# print("[AUTOPIN] CI Slot %d assigned to %s" % (cinum+1, serviceref))
 			return cinum

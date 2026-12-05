@@ -188,10 +188,9 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 				else:
 					self['title'].setText("Timer-Liste: %s abgeschlossene und %s ausstehende Timer" % (completedTimer, len(timerList) - completedTimer))
 
-			if config.plugins.serienRec.recordListView.value == 0:
-				timerList.sort(key=lambda t: t[4])
-			elif config.plugins.serienRec.recordListView.value == 1:
-				timerList.sort(key=lambda t: t[4])
+			# start_time is the 5th element of the timer tuple
+			timerList.sort(key=lambda t: int(t[4] or 0))
+			if config.plugins.serienRec.recordListView.value == 1:
 				timerList.reverse()
 
 			self.chooseMenuList.setList(list(map(self.buildList, timerList)))
@@ -211,6 +210,7 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def buildList(self, entry):
 		(serie, staffel, episode, title, start_time, serviceRef, webChannel, completed, eit, activeTimer, serien_fsid, row_id) = entry
+		start_time = int(start_time or 0)
 		xtime = ''
 		if start_time > 0:
 			xtime = time.strftime(self.WochenTag[time.localtime(int(start_time)).tm_wday ] +", %d.%m.%Y - %H:%M", time.localtime(int(start_time)))
@@ -225,8 +225,11 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 		channelName = webChannel
 		if serviceRef:
-			channelName = STBHelpers.getChannelByRef(self.channelList, serviceRef)
-		
+			# getChannelByRef returns None if the channel is not part of a bouquet anymore
+			stbChannelName = STBHelpers.getChannelByRef(self.channelList, serviceRef)
+			if stbChannelName:
+				channelName = stbChannelName
+
 		if activeTimer:
 			SerieColor = None
 		else:
@@ -319,8 +322,8 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		serien_title = self['menu_list'].getCurrent()[0][3]
 
 		if config.plugins.serienRec.confirmOnDelete.value:
-			title = re.sub("\Adump\Z", "(Manuell hinzugefügt !!)", serien_title)
-			title = re.sub("\Awebdump\Z", "(Manuell übers Webinterface hinzugefügt !!)", title)
+			title = re.sub(r"\Adump\Z", "(Manuell hinzugefügt !!)", serien_title)
+			title = re.sub(r"\Awebdump\Z", "(Manuell übers Webinterface hinzugefügt !!)", title)
 			self.session.openWithCallback(self.callDeleteSelectedTimer, MessageBox, "Soll der Timer für '%s - S%sE%s - %s' wirklich gelöscht werden?" %
 			                              (serien_name, str(staffel).zfill(2), str(episode).zfill(2), title),
 			                              MessageBox.TYPE_YESNO, default=False)

@@ -301,7 +301,7 @@ class serienRecCheckForRecording:
 		check_type = ""
 		if config.plugins.serienRec.tvplaner.value:
 			check_type += "TV-Planer "
-		elif config.plugins.serienRec.autochecktype == '2':
+		elif config.plugins.serienRec.autochecktype.value == "2":
 			check_type += "EPG-Refresh "
 
 		if self.manuell:

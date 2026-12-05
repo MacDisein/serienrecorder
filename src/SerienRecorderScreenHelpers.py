@@ -132,9 +132,8 @@ def InitSkin(self):
 
 	if skin:
 		try:
-			SRSkin = open(skin)
-			self.skin = SRSkin.read()
-			SRSkin.close()
+			with open(skin) as SRSkin:
+				self.skin = SRSkin.read()
 		except:
 			config.plugins.serienRec.showAllButtons.value = False
 			buttonText_na = "-----"
@@ -142,9 +141,8 @@ def InitSkin(self):
 			skinName = default_skinName
 			skin = default_skin
 
-			SRSkin = open(skin)
-			self.skin = SRSkin.read()
-			SRSkin.close()
+			with open(skin) as SRSkin:
+				self.skin = SRSkin.read()
 
 	self['bt_red'] = Pixmap()
 	self['bt_green'] = Pixmap()
@@ -367,7 +365,8 @@ class serienRecBaseScreen:
 		setSkinProperties(self)
 
 	def startDisplayTimer(self):
-		self.displayTimer = None
+		# stop a possibly running timer before a new one is created
+		self.stopDisplayTimer()
 		if config.plugins.serienRec.showAllButtons.value:
 			setMenuTexts(self)
 		else:

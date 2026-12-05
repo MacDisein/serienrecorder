@@ -68,9 +68,12 @@ class SeriesServer:
 			else:
 				import http.client as httplib
 			conn = httplib.HTTPConnection(SERIES_SERVER_IP, timeout=5, port=80)
-			conn.request(url="/cache/cllu.php", method="HEAD")
-			rawData = conn.getresponse()
-			remoteChannelListLastUpdated = rawData.getheader("x-last-updated")
+			try:
+				conn.request(url="/cache/cllu.php", method="HEAD")
+				rawData = conn.getresponse()
+				remoteChannelListLastUpdated = rawData.getheader("x-last-updated")
+			finally:
+				conn.close()
 		except Exception as e:
 			print("[SerienRecorder] Error getting channel list last update time [%s]" % str(e))
 
@@ -185,7 +188,8 @@ class SeriesServer:
 		except:
 			return infoText
 		if 'season' in episodeInfo and 'episode' in episodeInfo:
-			infoText += "S%sE%s\n" % (episodeInfo['season'].zfill(2), episodeInfo['episode'].zfill(2))
+			# the server may deliver the season and episode as integer or as string
+			infoText += "S%sE%s\n" % (str(episodeInfo['season']).zfill(2), str(episodeInfo['episode']).zfill(2))
 
 		# Title
 		if 'title' in episodeInfo:

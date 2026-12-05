@@ -266,6 +266,8 @@ class serienRecEPGSelection(EPGSelection):
 
 	def timerAdd(self):
 		cur = self["list"].getCurrent()
+		if not cur:
+			return
 		evt = cur[0]
 		if not evt:
 			return

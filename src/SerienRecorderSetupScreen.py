@@ -599,6 +599,7 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		if config.plugins.serienRec.showAdvice.value:
 			self.onShown.append(self.showAdvice)
 		self.onLayoutFinish.append(self.setSkinProperties)
+		self.onClose.append(self.__onClose)
 
 	def showAdvice(self):
 		self.onShown.remove(self.showAdvice)

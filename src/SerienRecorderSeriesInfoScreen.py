@@ -154,3 +154,4 @@ class serienRecShowInfo(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def __onClose(self):
 		self.stopDisplayTimer()
+		self.database.close()

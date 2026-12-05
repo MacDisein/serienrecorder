@@ -200,6 +200,9 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		updateMenuKeys(self)
 
 	def changeTVDBID(self):
+		if self.loading or self['menu_list'].getCurrent() is None:
+			return
+
 		from .SerienRecorderScreenHelpers import EditTVDBID
 		(serien_name, serien_wlid, serien_fsid, serien_info) = self.getCurrentSelection()
 		series_list = [EditTVDBID.Series(serien_name, None, serien_wlid, serien_fsid, 0)]
@@ -352,7 +355,8 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 	def readPlanerData(self, clearCache=True):
 		print("[SerienRecorder] readPlanerData - Clear cache = %s" % str(clearCache))
 		if not showMainScreen:
-			self.keyCancel()
+			# Do not call keyCancel() here, it would close the screen a second time
+			self.stopDisplayTimer()
 			self.close()
 			return
 
@@ -558,7 +562,12 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 		rank = "%d." % rank
 		title = "%s (%s)" % (serien_name, serien_info)
-		subTitle = "%d Abrufe/Tag" % average
+		try:
+			average = int(average)
+		except (TypeError, ValueError):
+			# The value comes from the web interface - do not crash if it is not a number
+			pass
+		subTitle = "%s Abrufe/Tag" % average
 		subTitleColor = parseColor('foreground').argb()
 
 		return [entry,
@@ -621,18 +630,18 @@ class serienRecMainScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			self.readPlanerData(False)
 
 	def getCurrentSelection(self):
-		if config.plugins.serienRec.screenplaner.value == 1:
-			serien_name = self['menu_list'].getCurrent()[0][5]
-			serien_wlid = self['menu_list'].getCurrent()[0][13]
-			serien_fsid = self['menu_list'].getCurrent()[0][14]
-			serien_info = self['menu_list'].getCurrent()[0][15]
-		else:
-			serien_name = self['menu_list'].getCurrent()[0][0]
-			serien_wlid = self['menu_list'].getCurrent()[0][2]
-			serien_fsid = self['menu_list'].getCurrent()[0][5]
-			serien_info = self['menu_list'].getCurrent()[0][6]
+		current = self['menu_list'].getCurrent()
+		if current is None:
+			return None, None, None, None
 
-		return serien_name, serien_wlid, serien_fsid, serien_info
+		entry = current[0]
+		if config.plugins.serienRec.screenplaner.value == 1:
+			# (regional, paytv, neu, prime, transmissionTime, serien_name, sender, staffel, episode,
+			#  title, aufnahme, serieAdded, bereits_vorhanden, serien_wlid, serien_fsid, serien_info)
+			return entry[5], entry[13], entry[14], entry[15]
+
+		# (serien_name, average, serien_wlid, serieAdded, rank, serien_fsid, serien_info)
+		return entry[0], entry[2], entry[5], entry[6]
 
 	def keyGreen(self):
 		from .SerienRecorderChannelScreen import serienRecMainChannelEdit

@@ -55,18 +55,19 @@ class serienRecSeriesPlanner:
 		try:
 			for plannerDataThread in downloadPlannerDataResults:
 				plannerDataThread.join()
-				if not plannerDataThread.getData():
+				(daypage, plannerData) = plannerDataThread.getData()
+				if plannerData is None:
 					continue
 
-				(daypage, plannerData) = plannerDataThread.getData()
 				self.processPlannerData(plannerData, markers, daypage)
 		except:
 			SRLogger.writeLog("Fehler beim Abrufen oder Verarbeiten der Serien-Planer Daten")
 		SRLogger.writeLog("... Laden der Serien-Planer Daten beendet\n", True)
 
 	def processPlannerData(self, data, markers, daypage):
-		if not data or len(data) == 0:
-			pass
+		if not data:
+			return None, [[]]
+
 		daylist = [[]]
 
 		headDate = [data["date"]]
@@ -74,8 +75,8 @@ class serienRecSeriesPlanner:
 
 		for event in data["events"]:
 			aufnahme = False
-			start_h = event["time"][:+2]
-			start_m = event["time"][+3:]
+			# the planner data delivers the time as "HH:MM"
+			(start_h, start_m) = event["time"].split(":")[:2]
 			start_time = TimeHelpers.getUnixTimeWithDayOffset(start_h, start_m, daypage)
 
 			serien_name = toStr(event["name"])

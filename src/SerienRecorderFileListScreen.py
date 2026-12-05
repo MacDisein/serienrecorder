@@ -53,6 +53,7 @@ class serienRecFileListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			setMenuTexts(self)
 		self.updateFile()
 		self.onLayoutFinish.append(self.setSkinProperties)
+		self.onClose.append(self.__onClose)
 
 	def setSkinProperties(self):
 		super(self.__class__, self).setSkinProperties()
@@ -107,12 +108,18 @@ class serienRecFileListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		self.close(None)
 
 	def keyRed(self):
-		currentDirectory = self['menu_list'].getSelection()[0]
+		selection = self['menu_list'].getSelection()
+		if not selection:
+			return
+		currentDirectory = selection[0]
 		self.session.openWithCallback(self.confirmDeleteCallback, MessageBox, "Das Verzeichnis '%s' wirklich löschen?" % currentDirectory, MessageBox.TYPE_YESNO, default=False)
 
 	def confirmDeleteCallback(self, answer):
 		if answer:
-			directoryToBeDeleted = self['menu_list'].getSelection()[0]
+			selection = self['menu_list'].getSelection()
+			if not selection:
+				return
+			directoryToBeDeleted = selection[0]
 			try:
 				os.rmdir(directoryToBeDeleted)
 				self['menu_list'].refresh()

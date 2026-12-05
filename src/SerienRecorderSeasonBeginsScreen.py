@@ -125,6 +125,9 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 		updateMenuKeys(self)
 
 	def getCurrentSelection(self):
+		if self[self.modus].getCurrent() is None:
+			return None, None, None, None, None
+
 		serien_name = self[self.modus].getCurrent()[0][0]
 		serien_alias = self[self.modus].getCurrent()[0][8]
 		serien_wlid = self[self.modus].getCurrent()[0][4]
@@ -206,6 +209,8 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 					continue
 
 				series_tvdbid = event['tvdb_id']
+				if series_tvdbid is None:
+					series_tvdbid = 0
 				series_fsid = event['fs_id']
 				series_name = toStr(event['name'])
 
