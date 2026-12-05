@@ -32,7 +32,6 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 		self.picload = ePicLoad()
 		self.database = SRDatabase(getDataBaseFilePath())
 		self.database.beginTransaction()
-		self.chooseMenuList_popup = MenuList([], enableWrapAround=True, content=eListboxPythonMultiContent)
 
 		self["actions"] = HelpableActionMap(self, "SerienRecorderActions", {
 			"ok": (self.keyOK, "Für die ausgewählte Serie neue Einträge hinzufügen"),
@@ -243,8 +242,9 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 		self.session.openWithCallback(self.answerToEpisode, NTIVirtualKeyBoard, title = "bis Episode:")
 
 	def answerToEpisode(self, aToEpisode):
+		# Abbrechen im Keyboard liefert None - dann gilt 'bis' = 'von'
 		self.aToEpisode = aToEpisode
-		if len(self.aToEpisode) == 0:
+		if not self.aToEpisode:
 			self.aToEpisode = self.aFromEpisode
 
 		if not self.aToEpisode: # or self.aFromEpisode is None or self.aStaffel is None:
@@ -334,8 +334,8 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 
 		(selected_serien_name, selected_serien_wlid, selected_serien_fsid) = self.getCurrentSelection()
 		selectedIndex = self['menu_list'].getSelectedIndex()
-		for i, (txt, row_id, serie, staffel, episode, title, start_time, webChannel, serien_fsid) in reversed(list(enumerate(self.addedlist_tmp[:selectedIndex]))):
-			if serien_fsid != selected_serien_fsid or i == 0:
+		for i in range(selectedIndex - 1, -1, -1):
+			if self.addedlist_tmp[i][8] != selected_serien_fsid or i == 0:
 				self['menu_list'].moveToIndex(i)
 				break
 		self.getCover()
@@ -346,9 +346,9 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 
 		(selected_serien_name, selected_serien_wlid, selected_serien_fsid) = self.getCurrentSelection()
 		selectedIndex = self['menu_list'].getSelectedIndex()
-		for i, (txt, row_id, serie, staffel, episode, title, start_time, webChannel, serien_fsid) in list(enumerate(self.addedlist_tmp[selectedIndex:])):
-			if serien_fsid != selected_serien_fsid or selectedIndex + i == len(self.addedlist_tmp):
-				self['menu_list'].moveToIndex(selectedIndex + i)
+		for i in range(selectedIndex + 1, len(self.addedlist_tmp)):
+			if self.addedlist_tmp[i][8] != selected_serien_fsid:
+				self['menu_list'].moveToIndex(i)
 				break
 		self.getCover()
 
@@ -393,6 +393,7 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 			self['popup_bg'].hide()
 		else:
 			if self.changed:
+				# callDeleteMsg() closes the screen after the user has answered
 				self.session.openWithCallback(self.callDeleteMsg, MessageBox, "Sollen die Änderungen gespeichert werden?", MessageBox.TYPE_YESNO, default = True)
 			else:
 				self.database.rollbackTransaction()

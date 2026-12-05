@@ -13,6 +13,28 @@ import json, os, time, re
 
 SERIENRECORDER_WEBINTERFACE_CHANGELOGPATH = '/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/web-data/Changelog.md'
 
+_NATURAL_SORT_REGEX = re.compile('([0-9]+)')
+
+def naturalSortKey(value):
+	"""Sort key which compares embedded numbers numerically (e.g. E2 before E10)."""
+	if value is None:
+		value = ""
+	return [int(part) if part.isdigit() else part.lower() for part in re.split(_NATURAL_SORT_REGEX, value)]
+
+_piconLoader = None
+_piconLoaderPath = None
+
+def getPiconLoader():
+	"""Returns a shared PiconLoader - creating a new one for every request would drop its cache."""
+	global _piconLoader, _piconLoaderPath
+	piconPath = config.plugins.serienRec.piconPath.value
+	if _piconLoader is None or _piconLoaderPath != piconPath:
+		from .SerienRecorderHelpers import PiconLoader
+		# The cached file names are only valid for the configured picon path
+		_piconLoader = PiconLoader()
+		_piconLoaderPath = piconPath
+	return _piconLoader
+
 def getApiList(session):
 	root = ApiBaseResource()
 	childs = []
@@ -230,13 +252,14 @@ class ApiGetPiconResource(ApiImageResource):
 		channelName = toStr(req.args[toBinary("channelName")][0])
 
 		piconPath = None
-		if config.plugins.serienRec.showPicons.value != "0":
-			from .SerienRecorderHelpers import PiconLoader
+		showPicons = config.plugins.serienRec.showPicons.value
+		if showPicons != "0":
+			piconLoader = getPiconLoader()
 			# Get picon by reference or by name
-			if config.plugins.serienRec.showPicons.value == "1" and serviceRef:
-				piconPath = PiconLoader().getPicon(serviceRef)
-			elif config.plugins.serienRec.showPicons.value == "2" and channelName:
-				piconPath = PiconLoader().getPicon(channelName)
+			if showPicons == "1" and serviceRef:
+				piconPath = piconLoader.getPicon(serviceRef)
+			elif showPicons == "2" and channelName:
+				piconPath = piconLoader.getPicon(channelName)
 
 		if not piconPath:
 			# Dummy image
@@ -1605,11 +1628,9 @@ class ApiGetTimerResource(ApiBaseResource):
 					'active': bool(activeTimer)
 				})
 
-		if config.plugins.serienRec.recordListView.value == 0:
-			timerList.sort(key=lambda t: t['startTime'])
-		elif config.plugins.serienRec.recordListView.value == 1:
-			timerList.sort(key=lambda t: t['startTime'])
-			timerList.reverse()
+		recordListView = config.plugins.serienRec.recordListView.value
+		if recordListView in (0, 1):
+			timerList.sort(key=lambda t: t['startTime'], reverse=(recordListView == 1))
 
 
 
@@ -1642,12 +1663,7 @@ class ApiGetMarkerTimerResource(ApiBaseResource):
 						'eit': 0
 				    })
 
-			_nsre = re.compile('([0-9]+)')
-			def natural_sort_key(s):
-				return [int(text) if text.isdigit() else text.lower()
-				        for text in re.split(_nsre, s)]
-
-			timerList = sorted(timerList, key=lambda x: (natural_sort_key(x['season']), natural_sort_key(x['episode'])))
+			timerList = sorted(timerList, key=lambda x: (naturalSortKey(x['season']), naturalSortKey(x['episode'])))
 
 		return self.returnResult(req, True, timerList)
 

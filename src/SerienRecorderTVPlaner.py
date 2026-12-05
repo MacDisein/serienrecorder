@@ -14,7 +14,7 @@ SERIENRECORDER_TVPLANER_HTML_FILENAME = "TV-Planer.html"
 SERIENRECORDER_LONG_TVPLANER_HTML_FILENAME = "TV-Planer_%s%s%s%s%s.html"
 
 def getMailSearchString(age, subject):
-	date = datetime.date.today() - datetime.timedelta(age)
+	date = datetime.date.today() - datetime.timedelta(days=age)
 	months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 	searchstr = '(SENTSINCE {day:02d}-{month}-{year:04d} SUBJECT "' + subject + '")'
 	searchstr = searchstr.format(day=date.day, month=months[date.month - 1], year=date.year)
@@ -54,8 +54,8 @@ def getEmailData():
 		SRLogger.writeLog("TV-Planer: imap_mail_subject nicht gesetzt", True)
 		return None
 
-	if 1 > config.plugins.serienRec.imap_mail_age.value > 100:
-		config.plugins.serienRec.imap_mail_age.value = 1
+	# The search period is limited to 0..100 days by the ConfigInteger of the setting,
+	# so no additional clamping is needed here.
 
 	try:
 		import socket
@@ -146,9 +146,8 @@ def getEmailData():
 		try:
 			SRLogger.writeLog("Erstelle Backup der TV-Planer E-Mail.\n")
 			htmlFilePath = os.path.join(config.plugins.serienRec.LogFilePath.value, SERIENRECORDER_TVPLANER_HTML_FILENAME)
-			writeTVPlanerHTML = open(htmlFilePath, "w")
-			writeTVPlanerHTML.write(html)
-			writeTVPlanerHTML.close()
+			with open(htmlFilePath, "w") as writeTVPlanerHTML:
+				writeTVPlanerHTML.write(html)
 		except:
 			SRLogger.writeLog("TV-Planer: HTML konnte nicht für die Fehlersuche gespeichert werden.", True)
 

@@ -168,12 +168,17 @@ class serienRecWishlistScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def readWishlist(self):
 		self.wishlist = []
+
+		# Read all marker IDs with one query instead of one query per bookmark
+		markerWLIDs = {}
+		for (markerID, serie, info, wlID, fsID) in self.database.getMarkerNamesAndWLID():
+			markerWLIDs.setdefault(fsID, wlID)
+
 		bookmarks = self.database.getBookmarks(config.plugins.serienRec.wishListSorted.value)
 		for bookmark in bookmarks:
 			(Serie, Staffel, Episode, numberOfRecordings, fsID) = bookmark
 			row = "%s S%sE%s" % (Serie, str(Staffel).zfill(2), str(Episode).zfill(2))
-			wlID = self.database.getMarkerWLID(fsID)
-			self.wishlist.append((row, Serie, Staffel, Episode, wlID, fsID))
+			self.wishlist.append((row, Serie, Staffel, Episode, markerWLIDs.get(fsID), fsID))
 
 		self.chooseMenuList.setList(list(map(self.buildList, self.wishlist)))
 		self.getCover()

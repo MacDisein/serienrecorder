@@ -22,6 +22,18 @@ from .SerienRecorderLogWriter import SRLogger
 
 NO_ASSIGNMENT = "-- Keine Zuordnung --"
 
+serienRecImagePath = os.path.join(os.path.dirname(__file__), "images")
+statusPixmaps = {}
+
+def getStatusPixmap(status):
+	# loadPNG() reads and decodes the file on every call - the two status icons are cached instead
+	imagePath = os.path.join(serienRecImagePath, "minus.png" if str(status) == "0" else "plus.png")
+	pixmap = statusPixmaps.get(imagePath)
+	if pixmap is None:
+		pixmap = loadPNG(imagePath)
+		statusPixmaps[imagePath] = pixmap
+	return pixmap
+
 def checkChannelListTimelineness(database):
 	channelListUpToDate = True
 	remoteChannelListLastUpdated = SeriesServer.getChannelListLastUpdate()
@@ -219,10 +231,16 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 		channels = self.database.getChannels(True)
 		stbChannelList = STBHelpers.buildSTBChannelList()
 
+		# Resolve the box channel names once instead of scanning the whole channel list per channel
+		stbChannelNames = {}
+		for (servicename, serviceref) in stbChannelList:
+			if serviceref not in stbChannelNames:
+				stbChannelNames[serviceref] = servicename
+
 		for channel in channels:
 			(webSender, servicename, serviceref, altservicename, altserviceref, status) = channel
-			servicename = STBHelpers.getChannelByRef(stbChannelList, serviceref)
-			altservicename = STBHelpers.getChannelByRef(stbChannelList, altserviceref)
+			servicename = stbChannelNames.get(serviceref)
+			altservicename = stbChannelNames.get(altserviceref)
 			self.serienRecChannelList.append((webSender, servicename, altservicename, status))
 
 		if len(self.serienRecChannelList) != 0:
@@ -248,15 +266,18 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 					# Update only matching channels in list
 					#sql = "UPDATE OR IGNORE Channels SET STBChannel=?, ServiceRef=?, Erlaubt=? WHERE LOWER(WebChannel)=?"
 					unassignedWebChannels = self.getUnassignedWebChannels(dbChannels)
+					stbChannelsLower = self.getLoweredSTBChannels()
 
 					channels = []
 					for webChannel in unassignedWebChannels:
 						# Unmapped web channel
-						(servicename, serviceref) = self.findWebChannelInSTBChannels(webChannel)
+						(servicename, serviceref) = self.findWebChannelInSTBChannels(webChannel, stbChannelsLower)
 						if servicename and serviceref:
 							channels.append((servicename, serviceref, 1, webChannel.lower()))
 							self.serienRecChannelList.append((webChannel, servicename, "", "1"))
 
+					# Write all matches with one statement instead of one UPDATE per channel
+					if channels:
 						self.database.updateChannels(channels)
 						self.changesMade = True
 				else:
@@ -305,14 +326,18 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 
 		dbWebChannels = [x[0] for x in dbChannels]
 
+		# Sets instead of rebuilding a list for every single channel
+		webChannelsSet = set(webChannels)
+		dbWebChannelsSet = set(dbWebChannels)
+
 		# append missing (new) channels
 		for webChannel in webChannels:
-			if webChannel not in [dbWebChannel for dbWebChannel in dbWebChannels]:
+			if webChannel not in dbWebChannelsSet:
 				added.append(toStr(webChannel))
 
 		# append removed channels
 		for dbWebChannel in dbWebChannels:
-			if dbWebChannel not in [webChannel for webChannel in webChannels]:
+			if dbWebChannel not in webChannelsSet:
 				removed.append(dbWebChannel)
 
 		return added, removed
@@ -328,42 +353,36 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 
 		return result
 
-	def findWebChannelInSTBChannels(self, webChannel):
+	def getLoweredSTBChannels(self):
+		# The box channel names are compared for every web channel - lowercase them only once
+		return [(servicename.lower(), servicename, serviceref) for (servicename, serviceref) in self.stbChannelList]
+
+	def findWebChannelInSTBChannels(self, webChannel, stbChannelsLower=None):
 		from difflib import SequenceMatcher
 
-		result = (None, None)
-		channelFound = False
+		if stbChannelsLower is None:
+			stbChannelsLower = self.getLoweredSTBChannels()
 
 		# Try to find the HD version first
-		webChannelHD = webChannel + " HD"
-		for servicename,serviceref in self.stbChannelList:
-			ratio = SequenceMatcher(None, webChannelHD.lower(), servicename.lower()).ratio()
-			if ratio >= 0.98:
-				result = (servicename, serviceref)
-				channelFound = True
-				break
+		webChannelHD = webChannel.lower() + " hd"
+		for (servicenameLower, servicename, serviceref) in stbChannelsLower:
+			if SequenceMatcher(None, webChannelHD, servicenameLower).ratio() >= 0.98:
+				return (servicename, serviceref)
 
-		if not channelFound:
-			for servicename,serviceref in self.stbChannelList:
-				ratio = SequenceMatcher(None, webChannel.lower(), servicename.lower()).ratio()
-				if ratio >= 0.98:
-					result = (servicename, serviceref)
-					break
+		webChannel = webChannel.lower()
+		for (servicenameLower, servicename, serviceref) in stbChannelsLower:
+			if SequenceMatcher(None, webChannel, servicenameLower).ratio() >= 0.98:
+				return (servicename, serviceref)
 
-		return result
+		return (None, None)
 
 	@staticmethod
 	def buildList(entry):
 		(webSender, stbSender, altstbSender, status) = entry
-		serienRecMainPath = os.path.dirname(__file__)
-		if int(status) == 0:
-			imageStatus = "%s/images/minus.png" % serienRecMainPath
-		else:
-			imageStatus = "%s/images/plus.png" % serienRecMainPath
 
 		yellowColor = parseColor('yellow').argb()
 		return [entry,
-			(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 10, 7 * skinFactor, 16 * skinFactor, 16 * skinFactor, loadPNG(imageStatus)),
+			(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 10, 7 * skinFactor, 16 * skinFactor, 16 * skinFactor, getStatusPixmap(status)),
 			(eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 0, 300 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, webSender),
 			(eListboxPythonMultiContent.TYPE_TEXT, 350 * skinFactor, 0, 250 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, stbSender),
 			(eListboxPythonMultiContent.TYPE_TEXT, 600 * skinFactor, 0, 250 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, altstbSender, yellowColor, yellowColor)
@@ -395,10 +414,7 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 			idx = 0
 			(serviceRef, altServiceRef) = self.database.getSTBChannelRef(self['list'].getCurrent()[0][0])
 			if serviceRef:
-				try:
-					idx = list(zip(*self.stbChannelList))[1].index(serviceRef)
-				except:
-					pass
+				idx = self.findChannelIndex(self.stbChannelList, serviceRef)
 			self['popup_list'].moveToIndex(idx)
 			self['title'].setText("Standard Box-Sender für '%s':" % self['list'].getCurrent()[0][0])
 		elif config.plugins.serienRec.selectBouquets.value:
@@ -413,10 +429,7 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 				idx = 0
 				(serviceRef, altServiceRef) = self.database.getSTBChannelRef(self['list'].getCurrent()[0][0])
 				if altServiceRef:
-					try:
-						idx = list(zip(*self.stbChannelList))[1].index(altServiceRef)
-					except:
-						pass
+					idx = self.findChannelIndex(self.stbChannelList, altServiceRef)
 				self['popup_list2'].moveToIndex(idx)
 				self['title'].setText("Alternativer Box-Sender für '%s':" % self['list'].getCurrent()[0][0])
 			else:
@@ -471,6 +484,13 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 			self['title'].setText("Sender zuordnen")
 			self.showChannels()
 
+	@staticmethod
+	def findChannelIndex(stbChannelList, serviceRef):
+		for index, channel in enumerate(stbChannelList):
+			if channel[1] == serviceRef:
+				return index
+		return 0
+
 	def keyRed(self):
 		if self['list'].getCurrent() is None:
 			print("[SerienRecorder] Sender-Liste leer.")
@@ -501,28 +521,30 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 			else:
 				self.stbChannelList = STBHelpers.buildSTBChannelList()
 			self['title'].setText("Lade Wunschliste-Sender...")
-
-			def downloadWebChannels():
-				return SeriesServer().doGetWebChannels()
-			def onDownloadWebChannelsSuccessful(result):
-				self.createWebChannels(result, False)
-				self.database.setChannelListLastUpdate()
-			def onDownloadWebChannelsFailed():
-				self['title'].setText("Fehler beim Laden der Wunschliste-Sender")
-				SRLogger.writeLog("Fehler beim Laden der Senderliste vom SerienServer.", True)
-
-			import twisted.python.runtime
-			if twisted.python.runtime.platform.supportsThreads():
-				from twisted.internet.threads import deferToThread
-				deferToThread(downloadWebChannels).addCallback(onDownloadWebChannelsSuccessful).addErrback(onDownloadWebChannelsFailed)
-			else:
-				try:
-					result = downloadWebChannels()
-					onDownloadWebChannelsSuccessful(result)
-				except:
-					onDownloadWebChannelsFailed()
+			self.downloadWebChannels(False)
 		else:
 			print("[SerienRecorder] channel-list ok.")
+
+	def downloadWebChannels(self, autoMatch):
+		def downloadWebChannelsFromServer():
+			return SeriesServer().doGetWebChannels()
+		def onDownloadWebChannelsSuccessful(result):
+			self.createWebChannels(result, autoMatch)
+			self.database.setChannelListLastUpdate()
+		def onDownloadWebChannelsFailed():
+			self['title'].setText("Fehler beim Laden der Wunschliste-Sender")
+			SRLogger.writeLog("Fehler beim Laden der Senderliste vom SerienServer.", True)
+
+		import twisted.python.runtime
+		if twisted.python.runtime.platform.supportsThreads():
+			from twisted.internet.threads import deferToThread
+			deferToThread(downloadWebChannelsFromServer).addCallback(onDownloadWebChannelsSuccessful).addErrback(onDownloadWebChannelsFailed)
+		else:
+			try:
+				result = downloadWebChannelsFromServer()
+				onDownloadWebChannelsSuccessful(result)
+			except:
+				onDownloadWebChannelsFailed()
 
 	def keyBlue(self):
 		self.session.openWithCallback(self.autoMatch, MessageBox, "Es wird versucht, für alle nicht zugeordneten Wunschliste-Sender, einen passenden Box-Sender zu finden, dabei werden zunächst HD Sender bevorzugt.\n\nDies kann, je nach Umfang der Senderliste, einige Zeit (u.U. einige Minuten) dauern - bitte haben Sie Geduld!\n\nAutomatische Zuordnung jetzt durchführen?", MessageBox.TYPE_YESNO)
@@ -534,26 +556,7 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 			else:
 				self.stbChannelList = STBHelpers.buildSTBChannelList()
 			self['title'].setText("Versuche automatische Zuordnung...")
-
-			def downloadWebChannels():
-				return SeriesServer().doGetWebChannels()
-			def onDownloadWebChannelsSuccessful(result):
-				self.createWebChannels(result, True)
-				self.database.setChannelListLastUpdate()
-			def onDownloadWebChannelsFailed():
-				self['title'].setText("Fehler beim Laden der Wunschliste-Sender")
-				SRLogger.writeLog("Fehler beim Laden der Senderliste vom SerienServer.", True)
-
-			import twisted.python.runtime
-			if twisted.python.runtime.platform.supportsThreads():
-				from twisted.internet.threads import deferToThread
-				deferToThread(downloadWebChannels).addCallback(onDownloadWebChannelsSuccessful).addErrback(onDownloadWebChannelsFailed)
-			else:
-				try:
-					result = downloadWebChannels()
-					onDownloadWebChannelsSuccessful(result)
-				except:
-					onDownloadWebChannelsFailed()
+			self.downloadWebChannels(True)
 
 	def keyRedLong(self):
 		if self['list'].getCurrent() is None:

@@ -16,6 +16,33 @@ from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorder import getDataBaseFilePath, getCover
 import time, os
 
+serienRecImagePath = os.path.join(os.path.dirname(__file__), "images")
+weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
+pixmaps = {}
+
+def loadPixmap(path):
+	# loadPNG() reads and decodes the file on every call - buildList() is called for every list row
+	pixmap = pixmaps.get(path)
+	if pixmap is None:
+		pixmap = loadPNG(path)
+		pixmaps[path] = pixmap
+	return pixmap
+
+def loadPiconPixmap(path, width, height):
+	# Scaling a picon for every row on every redraw is expensive
+	key = (path, width, height)
+	pixmap = pixmaps.get(key)
+	if pixmap is None:
+		if len(pixmaps) >= 100:
+			pixmaps.clear()
+		picloader = PicLoader(width, height)
+		try:
+			pixmap = picloader.load(path)
+		finally:
+			picloader.destroy()
+		pixmaps[key] = pixmap
+	return pixmap
+
 class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 	def __init__(self, session):
 		serienRecBaseScreen.__init__(self, session)
@@ -186,7 +213,8 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 		markers = self.database.getAllMarkerStatusForBoxID(config.plugins.serienRec.BoxID.value)
 		self.proposalList = []
 
-		fsIDList = []
+		# A set makes the "already seen" check a lot cheaper for long lists
+		fsIDList = set()
 
 		if self.tvdbidFilter:
 			self['text_green'].setText("Alle Serien")
@@ -208,6 +236,7 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 				if self.filter and str(event['season']).isdigit() and int(event['season']) > 1:
 					continue
 
+				# A JSON null would break the numeric comparison below in Python 3
 				series_tvdbid = event['tvdb_id']
 				if series_tvdbid is None:
 					series_tvdbid = 0
@@ -218,7 +247,7 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 					if series_tvdbid > 0 or series_fsid in fsIDList:
 						continue
 					elif series_tvdbid == 0:
-						fsIDList.append(series_fsid)
+						fsIDList.add(series_fsid)
 
 				# marker flags: 0 = no marker, 1 = active marker, 2 = inactive marker
 				marker_flag = 0
@@ -241,9 +270,8 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 	def buildList(self, entry):
 		(series, season, channel, utc_time, ID, marker_flag, fs_id, info, alias, tvdb_id) = entry
 
-		serienRecMainPath = os.path.dirname(__file__)
-		icon = imageNone = "%s/images/black.png" % serienRecMainPath
-		imageNeu = "%s/images/neu.png" % serienRecMainPath
+		icon = imageNone = os.path.join(serienRecImagePath, "black.png")
+		imageNeu = os.path.join(serienRecImagePath, "neu.png")
 
 		if marker_flag == 1:
 			seriesColor = parseColor('green').argb()
@@ -258,23 +286,23 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 		foregroundColor = parseColor('foreground').argb()
 
 		season = "Staffel %s" % str(season)
-		weekdays = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"]
-		xtime = time.strftime(weekdays[time.localtime(int(utc_time)).tm_wday]+ ", %d.%m.%Y", time.localtime(int(utc_time)))
+		startTime = time.localtime(int(utc_time))
+		xtime = time.strftime(weekdays[startTime.tm_wday] + ", %d.%m.%Y", startTime)
 
 		if config.plugins.serienRec.showPicons.value != "0":
-			picon = loadPNG(imageNone)
-			if channel and self.serviceRefs.get(channel):
+			picon = loadPixmap(imageNone)
+			serviceRef = channel and self.serviceRefs.get(channel)
+			if serviceRef:
 				# Get picon by reference or by name
-				piconPath = self.piconLoader.getPicon(self.serviceRefs.get(channel)[0] if config.plugins.serienRec.showPicons.value == "1" else self.serviceRefs.get(channel)[1])
+				showPicons = config.plugins.serienRec.showPicons.value
+				piconPath = self.piconLoader.getPicon(serviceRef[0] if showPicons == "1" else serviceRef[1])
 				if piconPath:
-					self.picloader = PicLoader(80 * skinFactor, 40 * skinFactor)
-					picon = self.picloader.load(piconPath)
-					self.picloader.destroy()
+					picon = loadPiconPixmap(piconPath, 80 * skinFactor, 40 * skinFactor)
 
 			return [entry,
 					(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 10 * skinFactor, 5 * skinFactor, 80 * skinFactor, 40 * skinFactor, picon),
 					(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 340 * skinFactor, 15 * skinFactor, 30
-					 * skinFactor, 30 * skinFactor, loadPNG(icon)),
+					 * skinFactor, 30 * skinFactor, loadPixmap(icon)),
 					(eListboxPythonMultiContent.TYPE_TEXT, 110 * skinFactor, 3, 230 * skinFactor, 26 * skinFactor, 0,
 					 RT_HALIGN_LEFT | RT_VALIGN_CENTER, channel),
 					(eListboxPythonMultiContent.TYPE_TEXT, 110 * skinFactor, 29 * skinFactor, 200 * skinFactor, 18
@@ -287,7 +315,7 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 		else:
 			return [entry,
 					(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 15 * skinFactor, 15 * skinFactor, 27 * skinFactor, 17
-					 * skinFactor, loadPNG(icon)),
+					 * skinFactor, loadPixmap(icon)),
 					(eListboxPythonMultiContent.TYPE_TEXT, 50 * skinFactor, 3, 230 * skinFactor, 26 * skinFactor, 0,
 					 RT_HALIGN_LEFT | RT_VALIGN_CENTER, channel),
 					(eListboxPythonMultiContent.TYPE_TEXT, 50 * skinFactor, 29 * skinFactor, 200 * skinFactor, 18
@@ -398,25 +426,26 @@ class serienRecShowSeasonBegins(serienRecBaseScreen, Screen, HelpableScreen):
 			self.channelFilter = True
 		self.readProposal()
 
+	def updateCover(self):
+		(serien_name, serien_alias, serien_wlid, serien_fsid, serien_tvdbid) = self.getCurrentSelection()
+		if serien_name and serien_fsid:
+			getCover(self, serien_name, serien_fsid)
+
 	def keyLeft(self):
 		self[self.modus].pageUp()
-		(serien_name, serien_alias, serien_wlid, serien_fsid, serien_tvdbid) = self.getCurrentSelection()
-		getCover(self, serien_name, serien_fsid)
+		self.updateCover()
 
 	def keyRight(self):
 		self[self.modus].pageDown()
-		(serien_name, serien_alias, serien_wlid, serien_fsid, serien_tvdbid) = self.getCurrentSelection()
-		getCover(self, serien_name, serien_fsid)
+		self.updateCover()
 
 	def keyDown(self):
 		self[self.modus].down()
-		(serien_name, serien_alias, serien_wlid, serien_fsid, serien_tvdbid) = self.getCurrentSelection()
-		getCover(self, serien_name, serien_fsid)
+		self.updateCover()
 
 	def keyUp(self):
 		self[self.modus].up()
-		(serien_name, serien_alias, serien_wlid, serien_fsid, serien_tvdbid) = self.getCurrentSelection()
-		getCover(self, serien_name, serien_fsid)
+		self.updateCover()
 
 	def __onClose(self):
 		self.stopDisplayTimer()

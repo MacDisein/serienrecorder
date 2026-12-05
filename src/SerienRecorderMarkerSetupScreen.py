@@ -31,6 +31,16 @@ from .SerienRecorderDatabase import SRDatabase
 # Tageditor
 from Screens.MovieSelection import getPreferredTagEditor
 
+# hasAutoAdjust() creates a dummy timer to check for a feature of the image,
+# the result cannot change while the plugin is running - so only check it once.
+_autoAdjustAvailable = None
+
+def isAutoAdjustAvailable():
+	global _autoAdjustAvailable
+	if _autoAdjustAvailable is None:
+		_autoAdjustAvailable = hasAutoAdjust()
+	return _autoAdjustAvailable
+
 class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScreen):
 	def __init__(self, session, serien_name, serien_wlid, serien_id, serien_fsid):
 		serienRecBaseScreen.__init__(self, session)
@@ -204,18 +214,6 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 		if tags is None or len(tags) == 0:
 			self.serienmarker_tags = []
 		else:
-			# if tags.startswith("(lp1"):
-			# 	# tags are pickled
-			# 	if PY2:
-			# 		import cPickle as pickle
-			# 		self.serienmarker_tags = pickle.loads(tags)
-			# 	else:
-			# 		import pickle
-			# 		from .SerienRecorderHelpers import toBinary
-			# 		self.serienmarker_tags = pickle.loads(toBinary(tags), encoding="utf-8")
-			# else:
-			# 	import json
-			# 	self.serienmarker_tags = [toStr(x) for x in json.loads(tags)]
 			from .SerienRecorderHelpers import readTags
 			self.serienmarker_tags = readTags(tags)
 
@@ -319,7 +317,6 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 			self.margin_before_index += 1
 
 		self.list.append(getConfigListEntry("Alternativer Serienname im EPG:", self.epgSeriesName))
-		self.margin_after_index = self.margin_before_index + 1
 
 		self.list.append(getConfigListEntry("Alternativer Serienname für Timer:", self.timerSeriesName))
 		self.margin_after_index = self.margin_before_index + 1
@@ -380,7 +377,7 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 					self.list.append(
 						getConfigListEntry("            Sicherheitsmodus aktivieren:", self.enable_vps_savemode))
 
-		if hasAutoAdjust():
+		if isAutoAdjustAvailable():
 			self.list.append(getConfigListEntry("Aktiviere abweichende Aufnahmezeitenanpassung aus den EPG Daten:", self.enable_autoAdjust))
 			if self.enable_autoAdjust.value:
 				self.list.append(getConfigListEntry("      Aufnahmezeiten automatisch an EPG Daten anpassen:", self.autoAdjust))
@@ -437,47 +434,40 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 			ConfigListScreen.keyRight(self)
 			self.updateMenuValues()
 
+	def updateInfoText(self):
+		try:
+			text = self.HilfeTexte[self['config'].getCurrent()[1]]
+		except Exception:
+			# Keep the screen usable even if there is no help text for an entry
+			text = "Keine Information verfügbar."
+		self["config_information_text"].setText(text)
+
+	def updateOKButton(self):
+		# The OK button is only used to select the recording directory
+		if self['config'].getCurrent()[1] == self.savetopath:
+			self['bt_ok'].show()
+			self['text_ok'].show()
+		else:
+			self['bt_ok'].hide()
+			self['text_ok'].hide()
+
 	def keyDown(self):
-		# self.changedEntry()
 		if self['config'].instance.getCurrentIndex() >= (len(self.list) - 1):
 			self['config'].instance.moveSelectionTo(0)
 		else:
 			self['config'].instance.moveSelection(self['config'].instance.moveDown)
 
-		# self.setInfoText()
-		try:
-			text = self.HilfeTexte[self['config'].getCurrent()[1]]
-		except Exception:
-			text = "Keine Information verfügbar."
-		self["config_information_text"].setText(text)
-
-		if self['config'].getCurrent()[1] == self.savetopath:
-			self['bt_ok'].show()
-			self['text_ok'].show()
-		else:
-			self['bt_ok'].hide()
-			self['text_ok'].hide()
+		self.updateInfoText()
+		self.updateOKButton()
 
 	def keyUp(self):
-		# self.changedEntry()
 		if self['config'].instance.getCurrentIndex() < 1:
 			self['config'].instance.moveSelectionTo(len(self.list) - 1)
 		else:
 			self['config'].instance.moveSelection(self['config'].instance.moveUp)
 
-		# self.setInfoText()
-		try:
-			text = self.HilfeTexte[self['config'].getCurrent()[1]]
-		except Exception:
-			text = "Keine Information verfügbar."
-		self["config_information_text"].setText(text)
-
-		if self['config'].getCurrent()[1] == self.savetopath:
-			self['bt_ok'].show()
-			self['text_ok'].show()
-		else:
-			self['bt_ok'].hide()
-			self['text_ok'].hide()
+		self.updateInfoText()
+		self.updateOKButton()
 
 	def ok(self):
 		if self['config'].getCurrent()[1] == self.tags:
@@ -719,7 +709,7 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 		else:
 			autoAdjust = self.autoAdjust.value
 
-		if (not self.savetopath.value) or (self.savetopath.value == ""):
+		if not self.savetopath.value:
 			Staffelverzeichnis = -1
 		else:
 			Staffelverzeichnis = self.seasonsubdir.value
@@ -741,9 +731,11 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 		else:
 			tags = json.dumps(self.serienmarker_tags)
 
-		self.database.setMarkerSettings(self.serien_id, (self.savetopath.value, int(Staffelverzeichnis), Vorlaufzeit, Nachlaufzeit, AnzahlWiederholungen,
-		AufnahmezeitVon, AufnahmezeitBis, int(self.preferredChannel.value), int(self.useAlternativeChannel.value),
-		vpsSettings, excludedWeekdays, tags, int(self.addToDatabase.value), updateFromEPG, skipSeriesServer, autoAdjust, self.epgSeriesName.value, kindOfTimer, forceRecording, self.timerSeriesName.value))
+		markerSettings = (self.savetopath.value, int(Staffelverzeichnis), Vorlaufzeit, Nachlaufzeit, AnzahlWiederholungen,
+		                  AufnahmezeitVon, AufnahmezeitBis, int(self.preferredChannel.value), int(self.useAlternativeChannel.value),
+		                  vpsSettings, excludedWeekdays, tags, int(self.addToDatabase.value), updateFromEPG, skipSeriesServer,
+		                  autoAdjust, self.epgSeriesName.value, kindOfTimer, forceRecording, self.timerSeriesName.value)
+		self.database.setMarkerSettings(self.serien_id, markerSettings)
 
 		self.close(True)
 

@@ -28,6 +28,9 @@ try:
 except ImportError:
 	import json
 
+# lines which start with a number or a dash are changelog entries of a new version
+NUMBERED_LINE_REGEXP = re.compile('^[1-9-]')
+
 class checkGitHubUpdate:
 	def __init__(self, session):
 		self.session = session
@@ -93,8 +96,8 @@ class checkGitHubUpdate:
 					shutil.rmtree(targetFilePath)
 
 				import zipfile
-				zip = zipfile.ZipFile(filePath)
-				zip.extractall(os.path.dirname(__file__))
+				with zipfile.ZipFile(filePath) as zipFile:
+					zipFile.extractall(os.path.dirname(__file__))
 				os.remove(filePath)
 			return True
 		else:
@@ -283,16 +286,13 @@ class checkGitHubUpdateScreen(Screen):
 		self['headline'].setText("Update verfügbar: %s" % self.updateName)
 		self['dateline'].setText("Veröffentlicht am: %s / Größe: %s kB" % (self.iso8610ToLocalTime(self.updateDate), self.downloadFileSize))
 
-		changelog_list = []
-		for row in self.updateInfo.splitlines():
-			changelog_list.append(row)
-		self.changeLogList.setList(list(map(self.buildList, changelog_list)))
+		self.changeLogList.setList(list(map(self.buildList, self.updateInfo.splitlines())))
 
 		self['progressslider'].setValue(0)
 
 	def buildList(self, entry):
 		(row) = entry
-		DESKTOP_WIDTH = getDesktop(0).size().width()
+		DESKTOP_WIDTH = self.DESKTOP_WIDTH
 
 		if len(row) == 0:
 			self.indent = False
@@ -304,7 +304,7 @@ class checkGitHubUpdateScreen(Screen):
 		if row.startswith('**'):
 			row = row.replace('*', '')
 			return [entry, (eListboxPythonMultiContent.TYPE_TEXT, 5, 2 * skinFactor, DESKTOP_WIDTH - 105, 28 * skinFactor, 1, RT_HALIGN_LEFT | RT_VALIGN_CENTER, row)]
-		elif re.search('^[1-9-]', row):
+		elif NUMBERED_LINE_REGEXP.search(row):
 			color = parseColor('foreground').argb()
 			self.indent = True
 			return [entry, (eListboxPythonMultiContent.TYPE_TEXT, 20, 2 * skinFactor, DESKTOP_WIDTH - 90, 28 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, row, color, color)]

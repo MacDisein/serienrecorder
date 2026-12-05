@@ -24,15 +24,18 @@ def CheckChoices(choices, default):
 	return choices[0][0]
 
 def getSRSkins():
+	knownSkins = ("Skin1 FHD", "Skin2", "Skin2 FHD", "AtileHD", "StyleFHD", "Black Box")
 	skins = [("Skinpart", "Skinpart"), ("", "SerienRecorder 1"), ("Skin1 FHD", "SerienRecorder 1 FHD"),
 	         ("Skin2", "SerienRecorder 2"), ("Skin2 FHD", "SerienRecorder 2 FHD"),
 	         ("AtileHD", "AtileHD"), ("StyleFHD", "StyleFHD"), ("Black Box", "Black Box")]
+	skinsPath = "%s/skins" % os.path.dirname(__file__)
 	try:
-		t = list(os.walk("%s/skins" % os.path.dirname(__file__)))
-		for x in t[0][1]:
-			if x not in ("Skin1 FHD", "Skin2", "Skin2 FHD", "AtileHD", "StyleFHD", "Black Box"):
-				skins.append((x, x))
-	except:
+		# Only the directories directly below 'skins' are additional skins,
+		# os.walk() would scan the whole skin tree for no reason
+		for name in sorted(os.listdir(skinsPath)):
+			if name not in knownSkins and os.path.isdir(os.path.join(skinsPath, name)):
+				skins.append((name, name))
+	except OSError:
 		pass
 	from enigma import getDesktop
 	DESKTOP_WIDTH = getDesktop(0).size().width()
@@ -527,15 +530,38 @@ def saveSettings():
 	configfile.save()
 
 
+ENIGMA_SETTINGS_FILE = "/etc/enigma2/settings"
+ENIGMA_SETTINGS_FILE_NEW = "/etc/enigma2/settings_new"
+SERIENRECORDER_SETTINGS_PATTERN = re.compile(r'\Aconfig\.plugins\.serienRec\.(.*?)=(.*?)\Z', re.S)
+
+def writeSettingsWithoutSerienRecorder(additionalLines=None):
+	# Write all enigma2 settings except the SerienRecorder ones into a temporary file,
+	# optionally followed by the lines of an additional file (e.g. 'Config.backup').
+	try:
+		with open(ENIGMA_SETTINGS_FILE, "r") as readSettings:
+			with open(ENIGMA_SETTINGS_FILE_NEW, "w") as writeSettings:
+				for rawData in readSettings:
+					if not SERIENRECORDER_SETTINGS_PATTERN.match(rawData.rstrip()):
+						writeSettings.write(rawData)
+				if additionalLines:
+					for rawData in additionalLines:
+						writeSettings.write(rawData)
+	except (IOError, OSError) as e:
+		print("[SerienRecorder] Konnte die Einstellungen nicht schreiben: %s" % str(e))
+		return False
+
+	return True
+
+def applyNewSettingsFile():
+	if fileExists(ENIGMA_SETTINGS_FILE_NEW):
+		shutil.move(ENIGMA_SETTINGS_FILE_NEW, ENIGMA_SETTINGS_FILE)
+
+
 def resetSettings():
-	with open("/etc/enigma2/settings", "r") as readSettings:
-		with open("/etc/enigma2/settings_new", "w") as writeSettings:
-			for rawData in readSettings.readlines():
-				data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
-				if not data:
-					writeSettings.write(rawData)
-	if fileExists("/etc/enigma2/settings_new"):
-		shutil.move("/etc/enigma2/settings_new", "/etc/enigma2/settings")
+	if not writeSettingsWithoutSerienRecorder():
+		return
+
+	applyNewSettingsFile()
 	configfile.load()
 	ReadConfigFile()
 
@@ -551,6 +577,7 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		self.num_bt_text = ()
 		self.tvplaner_full_check = None
 		self.checkfordays = None
+		self._boxBouquets = None
 
 		self["actions"] = HelpableActionMap(self, "SerienRecorderActions", {
 			"ok"	: (self.keyOK, "Fenster für Verzeichnisauswahl öffnen"),
@@ -708,24 +735,17 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 
 		serienRecMainPath = os.path.dirname(__file__)
 		configBackup = "%s/Config.backup" % serienRecMainPath
-
 		if not fileExists(configBackup):
 			self.session.open(MessageBox, "Die Datei 'Config.backup' wurde im Verzeichnis '%s' nicht gefunden." % serienRecMainPath, MessageBox.TYPE_INFO, timeout = 10)
 			return
 
-		with open("/etc/enigma2/settings", "r") as readSettings:
-			with open("/etc/enigma2/settings_new", "w") as writeSettings:
-				for rawData in readSettings.readlines():
-					data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
-					if not data:
-						writeSettings.write(rawData)
+		with open(configBackup, "r") as readConfFile:
+			# Only write the temporary settings file if the backup file exists,
+			# otherwise it would be left behind in /etc/enigma2
+			if not writeSettingsWithoutSerienRecorder(readConfFile.readlines()):
+				return
 
-				with open(configBackup, "r") as readConfFile:
-					for rawData in readConfFile.readlines():
-						writeSettings.write(rawData)
-
-		if fileExists("/etc/enigma2/settings_new"):
-			shutil.move("/etc/enigma2/settings_new", "/etc/enigma2/settings")
+		applyNewSettingsFile()
 
 		configfile.load()
 		ReadConfigFile()
@@ -792,7 +812,6 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 				self.session.open(MessageBox, "Das SerienRecorder Webinterface wurde erfolgreich installiert.", MessageBox.TYPE_INFO, timeout=5)
 			else:
 				if os.path.isdir(targetFilePath):
-					import shutil
 					shutil.rmtree(targetFilePath)
 				self.session.open(MessageBox, "Das SerienRecorder Webinterface konnte nicht installiert werden%s." % error, MessageBox.TYPE_INFO, timeout=5)
 
@@ -804,7 +823,6 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 
 			try:
 				if os.path.exists(targetFilePath):
-					import shutil
 					shutil.rmtree(targetFilePath)
 					if not os.path.exists(targetFilePath):
 						successful = True
@@ -1001,10 +1019,14 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		if config.plugins.serienRec.splitEventTimer.value != "0":
 			self.list.append(getConfigListEntry("    Episoden-Titel beim Vergleich berücksichtigen:", config.plugins.serienRec.splitEventTimerCompareTitle))
 		if config.plugins.serienRec.splitEventTimer.value == "2":
-					self.list.append(getConfigListEntry("    Einzelepisoden als 'bereits getimert' markieren:", config.plugins.serienRec.addSingleTimersForEvent))
+			self.list.append(getConfigListEntry("    Einzelepisoden als 'bereits getimert' markieren:", config.plugins.serienRec.addSingleTimersForEvent))
 
 		bouquetList = []
-		boxBouquets = STBHelpers.getTVBouquets()
+		if self._boxBouquets is None:
+			# getTVBouquets() asks the box for all bouquets - this is expensive and
+			# createConfigList() is called after every key press, so cache the result
+			self._boxBouquets = STBHelpers.getTVBouquets()
+		boxBouquets = self._boxBouquets
 		if len(boxBouquets) == 0:
 			config.plugins.serienRec.selectBouquets.value = False
 		else:
@@ -1102,6 +1124,18 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		if self.get('config'):
 			self['config'].setList(self.list)
 
+	def getPathSelections(self):
+		# All settings that hold a directory - (config element, title of the file list)
+		return (
+			(config.plugins.serienRec.savetopath, "Aufnahme Verzeichnis für Serien auswählen"),
+			(config.plugins.serienRec.tvplaner_movies_filepath, "Aufnahme Verzeichnis für Filme auswählen"),
+			(config.plugins.serienRec.LogFilePath, "Log-Datei Verzeichnis auswählen"),
+			(config.plugins.serienRec.BackupPath, "Backup Verzeichnis auswählen"),
+			(config.plugins.serienRec.databasePath, "Datenbank Verzeichnis auswählen"),
+			(config.plugins.serienRec.coverPath, "Cover Verzeichnis auswählen"),
+			(config.plugins.serienRec.piconPath, "Picon Verzeichnis auswählen"),
+		)
+
 	def keyOK(self):
 		from .SerienRecorderFileListScreen import serienRecFileListScreen
 		current_selection = self['config'].getCurrent()[1]
@@ -1109,72 +1143,29 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 			from .SerienRecorderTVPlaner import imaptest
 			imaptest(self.session)
 			# Do not call default OK action
-		elif current_selection != config.plugins.serienRec.TimerName and current_selection != config.plugins.serienRec.TimerDescription:
-			# Do not call default OK action for Timername and TimerDescription
-			ConfigListScreen.keyOK(self)
-			if current_selection == config.plugins.serienRec.savetopath:
-				# start_dir = "/media/hdd/movie/"
-				start_dir = config.plugins.serienRec.savetopath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Aufnahme Verzeichnis für Serien auswählen")
-			if current_selection == config.plugins.serienRec.tvplaner_movies_filepath:
-				# start_dir = "/media/hdd/movie/"
-				start_dir = config.plugins.serienRec.tvplaner_movies_filepath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Aufnahme Verzeichnis für Filme auswählen")
-			elif current_selection == config.plugins.serienRec.LogFilePath:
-				start_dir = config.plugins.serienRec.LogFilePath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Log-Datei Verzeichnis auswählen")
-			elif current_selection == config.plugins.serienRec.BackupPath:
-				start_dir = config.plugins.serienRec.BackupPath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Backup Verzeichnis auswählen")
-			elif current_selection == config.plugins.serienRec.databasePath:
-				start_dir = config.plugins.serienRec.databasePath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Datenbank Verzeichnis auswählen")
-			elif current_selection == config.plugins.serienRec.coverPath:
-				start_dir = config.plugins.serienRec.coverPath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Cover Verzeichnis auswählen")
-			elif current_selection == config.plugins.serienRec.piconPath:
-				start_dir = config.plugins.serienRec.piconPath.value
-				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, start_dir,
-				                              "Picon Verzeichnis auswählen")
+			return
 
+		if current_selection in (config.plugins.serienRec.TimerName, config.plugins.serienRec.TimerDescription):
+			# Do not call default OK action for Timername and TimerDescription
+			return
+
+		ConfigListScreen.keyOK(self)
+
+		for pathSelection, title in self.getPathSelections():
+			if current_selection == pathSelection:
+				self.session.openWithCallback(self.selectedMediaFile, serienRecFileListScreen, pathSelection.value, title)
+				break
 
 	def selectedMediaFile(self, res):
-		if res is not None:
-			current_selection = self['config'].getCurrent()[1]
-			if current_selection == config.plugins.serienRec.savetopath:
-				#print(res)
-				config.plugins.serienRec.savetopath.value = res
+		if res is None:
+			return
+
+		current_selection = self['config'].getCurrent()[1]
+		for pathSelection, title in self.getPathSelections():
+			if current_selection == pathSelection:
+				pathSelection.value = res
 				self.changedEntry()
-			if current_selection == config.plugins.serienRec.tvplaner_movies_filepath:
-				#print(res)
-				config.plugins.serienRec.tvplaner_movies_filepath.value = res
-				self.changedEntry()
-			elif current_selection == config.plugins.serienRec.LogFilePath:
-				#print(res)
-				config.plugins.serienRec.LogFilePath.value = res
-				self.changedEntry()
-			elif current_selection == config.plugins.serienRec.BackupPath:
-				#print(res)
-				config.plugins.serienRec.BackupPath.value = res
-				self.changedEntry()
-			elif current_selection == config.plugins.serienRec.databasePath:
-				#print(res)
-				config.plugins.serienRec.databasePath.value = res
-				self.changedEntry()
-			elif current_selection == config.plugins.serienRec.coverPath:
-				#print(res)
-				config.plugins.serienRec.coverPath.value = res
-				self.changedEntry()
-			elif current_selection == config.plugins.serienRec.piconPath:
-				#print(res)
-				config.plugins.serienRec.piconPath.value = res
-				self.changedEntry()
+				break
 
 	def setInfoText(self):
 		def messageTimeout():

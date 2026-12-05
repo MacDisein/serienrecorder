@@ -32,6 +32,7 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		self.database = SRDatabase(getDataBaseFilePath())
 		self.channelList = STBHelpers.buildSTBChannelList()
 		self.lastSelectedFSID = None
+		self.rowImages = None
 
 		self["actions"] = HelpableActionMap(self, "SerienRecorderActions", {
 			"ok": (self.keyOK, "Liste der erstellten Timer bearbeiten"),
@@ -208,20 +209,30 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			timers = loadTimer()
 			onLoadTimerSuccessful(timers)
 
+	def getRowImages(self):
+		# The images of a row never change - load them only once per screen
+		if self.rowImages is None:
+			imagesPath = "%s/images" % os.path.dirname(__file__)
+			self.rowImages = {
+				"none": loadPNG("%s/black.png" % imagesPath),
+				"timer": loadPNG("%s/timer.png" % imagesPath),
+			}
+		return self.rowImages
+
 	def buildList(self, entry):
 		(serie, staffel, episode, title, start_time, serviceRef, webChannel, completed, eit, activeTimer, serien_fsid, row_id) = entry
 		start_time = int(start_time or 0)
 		xtime = ''
 		if start_time > 0:
-			xtime = time.strftime(self.WochenTag[time.localtime(int(start_time)).tm_wday ] +", %d.%m.%Y - %H:%M", time.localtime(int(start_time)))
+			transmissionTime = time.localtime(start_time)
+			xtime = time.strftime(self.WochenTag[transmissionTime.tm_wday] + ", %d.%m.%Y - %H:%M", transmissionTime)
 
 		if start_time == 0 or title == 'dump':
 			title = '(Manuell hinzugefügt !!)'
 		xtitle = "S%sE%s - %s" % (str(staffel).zfill(2), str(episode).zfill(2), title)
 
-		imageNone = "%s/images/black.png" % os.path.dirname(__file__)
-
-		imageTimer = imageNone
+		rowImages = self.getRowImages()
+		imageTimer = rowImages["none"]
 
 		channelName = webChannel
 		if serviceRef:
@@ -237,10 +248,10 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 		foregroundColor = parseColor("foreground").argb()
 
-		picon = loadPNG(imageNone)
+		picon = rowImages["none"]
 
 		if not completed:
-			imageTimer = "%s/images/timer.png" % os.path.dirname(__file__)
+			imageTimer = rowImages["timer"]
 
 			if serviceRef and config.plugins.serienRec.showPicons.value != "0":
 				# Get picon by reference or by name
@@ -254,11 +265,10 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 5 * skinFactor, 80 * skinFactor, 40 * skinFactor, picon),
 				(eListboxPythonMultiContent.TYPE_TEXT, 100 * skinFactor, 3 * skinFactor, 250 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, channelName, SerieColor, SerieColor),
 				(eListboxPythonMultiContent.TYPE_TEXT, 100 * skinFactor, 27 * skinFactor, 220 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, xtime, foregroundColor, foregroundColor),
-				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 315 * skinFactor, 27 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(imageTimer)),
+				(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 315 * skinFactor, 27 * skinFactor, 30 * skinFactor, 22 * skinFactor, imageTimer),
 				(eListboxPythonMultiContent.TYPE_TEXT, 350 * skinFactor, 3 * skinFactor, 500 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, serie, SerieColor, SerieColor),
 				(eListboxPythonMultiContent.TYPE_TEXT, 350 * skinFactor, 29 * skinFactor, 500 * skinFactor, 26 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, xtitle, foregroundColor, foregroundColor)
 		        ]
-
 
 	def keyOK(self):
 		from .SerienRecorderEditTimerListScreen import serienRecEditTimerList
@@ -266,15 +276,8 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def callDeleteSelectedTimer(self, answer):
 		if answer:
-			serien_name = self['menu_list'].getCurrent()[0][0]
-			staffel = self['menu_list'].getCurrent()[0][1]
-			episode = self['menu_list'].getCurrent()[0][2]
-			serien_title = self['menu_list'].getCurrent()[0][3]
-			serien_time = self['menu_list'].getCurrent()[0][4]
-			serien_channel = self['menu_list'].getCurrent()[0][6]
-			serien_eit = self['menu_list'].getCurrent()[0][8]
-			serien_fsid = self['menu_list'].getCurrent()[0][10]
-			row_id = self['menu_list'].getCurrent()[0][11]
+			(serien_name, staffel, episode, serien_title, serien_time, serviceRef, serien_channel,
+			 completed, serien_eit, activeTimer, serien_fsid, row_id) = self['menu_list'].getCurrent()[0]
 			self.removeTimer(self.database, serien_name, serien_fsid, staffel, episode, serien_title, serien_time, serien_channel, serien_eit, row_id)
 			self.changesMade = True
 			self.readTimer(False)
@@ -316,10 +319,7 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			print("[SerienRecorder] Angelegte Timer Tabelle leer.")
 			return
 
-		serien_name = self['menu_list'].getCurrent()[0][0]
-		staffel = self['menu_list'].getCurrent()[0][1]
-		episode = self['menu_list'].getCurrent()[0][2]
-		serien_title = self['menu_list'].getCurrent()[0][3]
+		(serien_name, staffel, episode, serien_title) = self['menu_list'].getCurrent()[0][:4]
 
 		if config.plugins.serienRec.confirmOnDelete.value:
 			title = re.sub(r"\Adump\Z", "(Manuell hinzugefügt !!)", serien_title)

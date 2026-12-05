@@ -13,66 +13,60 @@ SERIENRECORDER_LOGFILENAME = "SerienRecorder.log"
 SERIENRECORDER_LONG_LOGFILENAME = "SerienRecorder_%s%s%s%s%s.log"
 SERIENRECORDER_TEST_LOGFILEPATH = "/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/TestLogs"
 
+# Maps the log filter type to the config option which enables/disables this type
+LOG_TYPE_SETTINGS = {
+	"channels": "writeLogChannels",
+	"allowedEpisodes": "writeLogAllowedEpisodes",
+	"added": "writeLogAdded",
+	"disk": "writeLogDisk",
+	"timeRange": "writeLogTimeRange",
+	"timeLimit": "writeLogTimeLimit",
+	"timerDebug": "writeLogTimerDebug",
+}
+
 class SRLogger:
 	def __init__(self):
 		pass
 
 	@classmethod
-	def writeLog(cls, text, forceWrite=False):
-		logFile = SRLogger.getLogFilePath()
-		if config.plugins.serienRec.writeLog.value or forceWrite:
-			try:
-				open(logFile, 'a').close()
-			except (IOError, OSError):
-				logFile = SRLogger.getDefaultLogFilePath()
-				open(logFile, 'a').close()
-
+	def _appendLogLine(cls, logFile, line):
+		# The log file is opened only once per log entry, if the configured path isn't writable the default path is used
+		try:
 			writeLogFile = open(logFile, 'a')
-			try:
-				writeLogFile.write('%s\n' % text)
-			except Exception as e:
-				print("[SerienRecorder] Error while writing to log file [%s]" % str(e))
-			finally:
-				writeLogFile.close()
+		except (IOError, OSError):
+			writeLogFile = open(cls.getDefaultLogFilePath(), 'a')
+		try:
+			writeLogFile.write(line)
+		except Exception as e:
+			print("[SerienRecorder] Error while writing to log file [%s]" % str(e))
+		finally:
+			writeLogFile.close()
+
+	@classmethod
+	def writeLog(cls, text, forceWrite=False):
+		if not (config.plugins.serienRec.writeLog.value or forceWrite):
+			return
+		cls._appendLogLine(cls.getLogFilePath(), '%s\n' % text)
 
 	@classmethod
 	def writeLogFilter(cls, logtype, text, forceWrite=False):
-		logFile = SRLogger.getLogFilePath()
-		if config.plugins.serienRec.writeLog.value or forceWrite:
-			try:
-				open(logFile, 'a').close()
-			except (IOError, OSError):
-				logFile = SRLogger.getDefaultLogFilePath()
-				open(logFile, 'a').close()
+		if not (config.plugins.serienRec.writeLog.value or forceWrite):
+			return
 
-			writeLogFile = open(logFile, 'a')
-			try:
-				if (logtype == "channels" and config.plugins.serienRec.writeLogChannels.value) or \
-						(logtype == "allowedEpisodes" and config.plugins.serienRec.writeLogAllowedEpisodes.value) or \
-						(logtype == "added" and config.plugins.serienRec.writeLogAdded.value) or \
-						(logtype == "disk" and config.plugins.serienRec.writeLogDisk.value) or \
-						(logtype == "timeRange" and config.plugins.serienRec.writeLogTimeRange.value) or \
-						(logtype == "timeLimit" and config.plugins.serienRec.writeLogTimeLimit.value) or \
-						(logtype == "timerDebug" and config.plugins.serienRec.writeLogTimerDebug.value):
-					# write log
-					writeLogFile.write('%s\n' % text)
-			except Exception as e:
-				print("[SerienRecorder] Error while writing to filte log [%s]" % str(e))
-			finally:
-				writeLogFile.close()
+		settingName = LOG_TYPE_SETTINGS.get(logtype)
+		if settingName is not None and getattr(config.plugins.serienRec, settingName).value:
+			cls._appendLogLine(cls.getLogFilePath(), '%s\n' % text)
 
 	@classmethod
 	def writeTestLog(cls, text):
 		if not fileExists(SERIENRECORDER_TEST_LOGFILEPATH):
 			open(SERIENRECORDER_TEST_LOGFILEPATH, 'w').close()
 
-		writeLogFile = open(SERIENRECORDER_TEST_LOGFILEPATH, "a")
 		try:
-			writeLogFile.write('%s\n' % text)
+			with open(SERIENRECORDER_TEST_LOGFILEPATH, "a") as writeLogFile:
+				writeLogFile.write('%s\n' % text)
 		except Exception as e:
 			print("[SerienRecorder] Error while writing test log [%s]" % str(e))
-		finally:
-			writeLogFile.close()
 
 	@classmethod
 	def checkFileAccess(cls):

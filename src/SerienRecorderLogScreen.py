@@ -98,22 +98,25 @@ class serienRecReadLog(serienRecBaseScreen, Screen, HelpableScreen):
 		if not fileExists(logFilePath):
 			open(logFilePath, 'w').close()
 
-		logFileSize = os.path.getsize(logFilePath)
-		if not logFileSize == 0:
-			readLog = open(logFilePath, "r")
-			logliste = []
-			for line in readLog.readlines():
-				if (not config.plugins.serienRec.logWrapAround.value) or (len(line.strip()) > 0):
+		if os.path.getsize(logFilePath) == 0:
+			return
+
+		logWrapAround = config.plugins.serienRec.logWrapAround.value
+		logliste = []
+		# iterate over the file instead of reading all lines at once
+		with open(logFilePath, "r") as readLog:
+			for line in readLog:
+				if not logWrapAround or len(line.strip()) > 0:
 					logliste.append(line)
-			readLog.close()
-			self['title'].hide()
-			self['path'].setText("Logdatei:\n(%s)" % logFilePath)
-			self['path'].show()
-			self.chooseMenuList.setList(list(map(self.buildList, logliste)))
-			if config.plugins.serienRec.logScrollLast.value:
-				count = len(logliste)
-				if count != 0:
-					self['log'].moveToIndex(int(count -1))
+
+		self['title'].hide()
+		self['path'].setText("Logdatei:\n(%s)" % logFilePath)
+		self['path'].show()
+		self.chooseMenuList.setList(list(map(self.buildList, logliste)))
+		if config.plugins.serienRec.logScrollLast.value:
+			count = len(logliste)
+			if count != 0:
+				self['log'].moveToIndex(int(count -1))
 
 	@staticmethod
 	def buildList(entry):

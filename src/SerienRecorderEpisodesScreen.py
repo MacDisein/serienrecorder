@@ -47,6 +47,7 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 		self.serien_name = seriesName
 		self.serien_wlid = seriesWLID
 		self.episodes_list_cache = {}
+		self.rowStyle = None
 		self.showEpisodes = True
 		self.aStaffel = None
 		self.aFromEpisode = None
@@ -205,38 +206,41 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 
 		self['headline'].show()
 
+	def getRowStyle(self):
+		# The images of a row never change - load them only once per screen
+		if self.rowStyle is None:
+			imagesPath = "%s/images" % os.path.dirname(__file__)
+			self.rowStyle = {}
+			for name in ("minus", "plus", "black", "timer"):
+				self.rowStyle[name] = loadPNG("%s/%s.png" % (imagesPath, name))
+		return self.rowStyle
+
 	def buildList_episodes(self, entry):
 		(season, episode, info_id, title, activeTimer) = entry
 
 		seasonEpisodeString = "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2))
+		rowStyle = self.getRowStyle()
 
-		serienRecMainPath = os.path.dirname(__file__)
-		imageNone = "%s/images/black.png" % serienRecMainPath
-
-		imageMinus = "%s/images/minus.png" % serienRecMainPath
-		imagePlus = "%s/images/plus.png" % serienRecMainPath
-		imageTimer = "%s/images/timer.png" % serienRecMainPath
-
-		leftImage = (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 6 * skinFactor, 16 * skinFactor, 16 * skinFactor, loadPNG(imageMinus))
-		middleImage = imageNone
+		leftImage = (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 6 * skinFactor, 16 * skinFactor, 16 * skinFactor, rowStyle["minus"])
+		middleImage = rowStyle["black"]
 
 		color = parseColor('red').argb()
 		colorSelected = color
 		if len(self.addedEpisodes) > 0 and self.isAlreadyAdded(season, episode, title):
 			color = parseColor('green').argb()
 			colorSelected = color
-			leftImage = (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 6 * skinFactor, 16 * skinFactor, 16 * skinFactor, loadPNG(imagePlus))
+			leftImage = (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 5 * skinFactor, 6 * skinFactor, 16 * skinFactor, 16 * skinFactor, rowStyle["plus"])
 		if activeTimer:
 			color = parseColor('blue').argb()
 			colorSelected = 0x0099C7
-			leftImage = (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 1 * skinFactor, 3 * skinFactor, 28 * skinFactor, 17 * skinFactor, loadPNG(imageTimer))
+			leftImage = (eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 1 * skinFactor, 3 * skinFactor, 28 * skinFactor, 17 * skinFactor, rowStyle["timer"])
 
 		foregroundColor = parseColor('foreground').argb()
 
 		return [entry,
 		    leftImage,
 			(eListboxPythonMultiContent.TYPE_TEXT, 40 * skinFactor, 3 * skinFactor, 140 * skinFactor, 22 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, "%s" % seasonEpisodeString, color, colorSelected),
-			(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 165 * skinFactor, 3 * skinFactor, 30 * skinFactor, 22 * skinFactor, loadPNG(middleImage)),
+			(eListboxPythonMultiContent.TYPE_PIXMAP_ALPHATEST, 165 * skinFactor, 3 * skinFactor, 30 * skinFactor, 22 * skinFactor, middleImage),
 			(eListboxPythonMultiContent.TYPE_TEXT, 200 * skinFactor, 3 * skinFactor, 550 * skinFactor, 22 * skinFactor, 0, RT_HALIGN_LEFT | RT_VALIGN_CENTER, title, foregroundColor, foregroundColor),
 			]
 
@@ -266,50 +270,39 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 		self['headline'].setText(headline)
 
 	def isAlreadyAdded(self, season, episode, title=None):
-		result = False
-		#Title is only relevant if season and episode is 0
-		#this happen when Wunschliste has no episode and season information
-		seasonEpisodeString = "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2))
-		if seasonEpisodeString != "S00E00":
+		# Title is only relevant if season and episode is 0
+		# this happen when Wunschliste has no episode and season information
+		if "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2)) != "S00E00":
 			title = None
-		if not title:
-			for addedEpisode in self.addedEpisodes[:]:
-				if str(addedEpisode[0]).zfill(2) == str(season).zfill(2) and str(addedEpisode[1]).zfill(2) == str(episode).zfill(2):
-					result = True
-					#self.addedEpisodes.remove(addedEpisode)
-					break
-		else:
-			for addedEpisode in self.addedEpisodes[:]:
-				if (str(addedEpisode[0]).zfill(2) == str(season).zfill(2)) and (str(addedEpisode[1]).zfill(2) == str(episode).zfill(2)) and (addedEpisode[2] == title):
-					result = True
-					#self.addedEpisodes.remove(addedEpisode)
-					break
 
-		return result
+		seasonString = str(season).zfill(2)
+		episodeString = str(episode).zfill(2)
+		for addedEpisode in self.addedEpisodes:
+			if str(addedEpisode[0]).zfill(2) != seasonString or str(addedEpisode[1]).zfill(2) != episodeString:
+				continue
+			if not title or addedEpisode[2] == title:
+				return True
+
+		return False
 
 	def isTimerAdded(self, season, episode, title=None):
-		result = False
-		current_time = int(time.time())
-
-		#Title is only relevant if season and episode is 0
-		#this happen when Wunschliste has no episode and season information
-		seasonEpisodeString = "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2))
-		if seasonEpisodeString != "S00E00":
+		# Title is only relevant if season and episode is 0
+		# this happen when Wunschliste has no episode and season information
+		if "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2)) != "S00E00":
 			title = None
-		if not title:
-			for addedEpisode in self.addedEpisodes[:]:
-				if str(addedEpisode[0]).zfill(2) == str(season).zfill(2) and str(addedEpisode[1]).zfill(2) == str(episode).zfill(2) and addedEpisode[4] >= current_time:
-					result = True
-					#self.addedEpisodes.remove(addedEpisode)
-					break
-		else:
-			for addedEpisode in self.addedEpisodes[:]:
-				if (str(addedEpisode[0]).zfill(2) == str(season).zfill(2)) and (str(addedEpisode[1]).zfill(2) == str(episode).zfill(2)) and (addedEpisode[2] == title) and addedEpisode[4] >= current_time:
-					result = True
-					#self.addedEpisodes.remove(addedEpisode)
-					break
 
-		return result
+		seasonString = str(season).zfill(2)
+		episodeString = str(episode).zfill(2)
+		current_time = int(time.time())
+		for addedEpisode in self.addedEpisodes:
+			if str(addedEpisode[0]).zfill(2) != seasonString or str(addedEpisode[1]).zfill(2) != episodeString:
+				continue
+			if addedEpisode[4] < current_time:
+				continue
+			if not title or addedEpisode[2] == title:
+				return True
+
+		return False
 
 	def removeFromDB(self, season, episode, title=None):
 		seasonEpisodeString = "S%sE%s" % (str(season).zfill(2), str(episode).zfill(2))
@@ -341,12 +334,12 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 			if self.page in self.episodes_list_cache:
 				current_episodes_list = self.episodes_list_cache[self.page]
 				if len(current_episodes_list) != 0:
-					isAlreadyAdded = self.isAlreadyAdded(current_episodes_list[sindex][0], current_episodes_list[sindex][1], current_episodes_list[sindex][3])
+					(entrySeason, entryEpisode, entryID, entryTitle, entryTimer) = current_episodes_list[sindex]
 
-					if isAlreadyAdded:
-						self.removeFromDB(current_episodes_list[sindex][0], current_episodes_list[sindex][1], current_episodes_list[sindex][3])
+					if self.isAlreadyAdded(entrySeason, entryEpisode, entryTitle):
+						self.removeFromDB(entrySeason, entryEpisode, entryTitle)
 					else:
-						self.database.addToTimerList(self.serien_name, self.serien_fsid, current_episodes_list[sindex][1], current_episodes_list[sindex][1], current_episodes_list[sindex][0], current_episodes_list[sindex][3], int(time.time()), "", "", 0, 1)
+						self.database.addToTimerList(self.serien_name, self.serien_fsid, entryEpisode, entryEpisode, entrySeason, entryTitle, int(time.time()), "", "", 0, 1)
 
 					self.addedEpisodes = self.database.getTimerForSeries(self.serien_fsid)
 					self.chooseMenuList.setList(list(map(self.buildList_episodes, current_episodes_list)))
@@ -393,7 +386,8 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 		#if len(self.episodes_list_cache) >= self.page:
 		if self.page in self.episodes_list_cache:
 			if len(self.episodes_list_cache[self.page]) != 0:
-				if self.database.addBookmark(self.serien_name, self.serien_fsid, self.episodes_list_cache[self.page][sindex][1], self.episodes_list_cache[self.page][sindex][1], self.episodes_list_cache[self.page][sindex][0], config.plugins.serienRec.NoOfRecords.value):
+				(entrySeason, entryEpisode, entryID, entryTitle, entryTimer) = self.episodes_list_cache[self.page][sindex]
+				if self.database.addBookmark(self.serien_name, self.serien_fsid, entryEpisode, entryEpisode, entrySeason, config.plugins.serienRec.NoOfRecords.value):
 					self.session.open(MessageBox, "Die Episode wurde zum Merkzettel hinzugefügt", MessageBox.TYPE_INFO, timeout = 10)
 
 	def nextPage(self):
@@ -407,7 +401,7 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 				self.page += 1
 
 			self.showPages()
-			self.chooseMenuList.setList(list(map(self.buildList_episodes, [])))
+			self.chooseMenuList.setList([])
 			self.loadEpisodes()
 
 	def backPage(self):
@@ -421,7 +415,7 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 				self.page -= 1
 
 			self.showPages()
-			self.chooseMenuList.setList(list(map(self.buildList_episodes, [])))
+			self.chooseMenuList.setList([])
 			self.loadEpisodes()
 
 	def answerStaffel(self, aStaffel):
@@ -441,8 +435,9 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 		self.session.openWithCallback(self.answerToEpisode, NTIVirtualKeyBoard, title = "bis Episode:")
 
 	def answerToEpisode(self, aToEpisode):
+		# Abbrechen im Keyboard liefert None - dann gilt 'bis' = 'von'
 		self.aToEpisode = aToEpisode
-		if len(self.aToEpisode) == 0:
+		if not self.aToEpisode:
 			self.aToEpisode = self.aFromEpisode
 
 		if not self.aToEpisode: # or self.aFromEpisode is None or self.aStaffel is None:

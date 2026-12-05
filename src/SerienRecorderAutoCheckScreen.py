@@ -241,17 +241,12 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		else:
 			self['log'].pageDown()
 
+	# "down" scrolls the log exactly like "right" does
 	def keyDown(self):
-		if self['log'].instance.atEnd():
-			self['log'].down()
-		else:
-			self['log'].pageDown()
+		self.keyRight()
 
 	def keyUp(self):
-		if self['log'].instance.atBegin():
-			self['log'].up()
-		else:
-			self['log'].pageUp()
+		self.keyLeft()
 
 	def __onClose(self):
 		if self.readLogTimer:
