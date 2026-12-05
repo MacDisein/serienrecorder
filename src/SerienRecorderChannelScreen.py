@@ -169,6 +169,10 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 		updateMenuKeys(self)
 
 	def channelSetup(self):
+		if self['list'].getCurrent() is None:
+			print("[SerienRecorder] Sender-Liste leer (Setup).")
+			return
+
 		webSender = self['list'].getCurrent()[0][0]
 		self.session.open(serienRecChannelSetup, webSender)
 
@@ -182,23 +186,28 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 		channels = self.database.getChannels(True)
 		stbChannelList = STBHelpers.buildSTBChannelList()
 
+		# A set keeps the lookups O(1) - the box channel list can contain thousands of channels
+		stbChannels = set(stbChannelList)
 		missingServiceRefs = []
-		missingServices = []
+
+		# Name of the first assigned channel for every service ref (used for the message below)
+		channelNames = {}
 
 		for channel in channels:
 			(webSender, servicename, serviceref, altservicename, altserviceref, status) = channel
-			if (servicename, serviceref) not in stbChannelList:
+			if servicename and str(status) != "0" and serviceref not in channelNames:
+				channelNames[serviceref] = servicename
+			if (servicename, serviceref) not in stbChannels:
 				missingServiceRefs.append(serviceref)
-			if (altservicename, altserviceref) not in stbChannelList:
+			if (altservicename, altserviceref) not in stbChannels:
 				missingServiceRefs.append(altserviceref)
 
+		missingServices = []
 		for missingServiceRef in missingServiceRefs:
-			for channel in channels:
-				(webSender, servicename, serviceref, altservicename, altserviceref, status) = channel
-				if serviceref is missingServiceRef and servicename and int(status) != 0:
-					missingServices.append(servicename)
-					SRLogger.writeLog("%s => %s" % (missingServiceRef, servicename), True)
-					break
+			servicename = channelNames.get(missingServiceRef)
+			if servicename:
+				missingServices.append(servicename)
+				SRLogger.writeLog("%s => %s" % (missingServiceRef, servicename), True)
 
 		if missingServices:
 			self.session.open(MessageBox, "Für folgende Sender existiert die ServiceRef nicht mehr oder entspricht nicht dem zugewiesenen Sender, bitte die Sender neu zuweisen:\n\n" + "\n".join(missingServices), MessageBox.TYPE_INFO, timeout=0)
@@ -424,7 +433,7 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 				stbRef = self['popup_list'].getCurrent()[0][1]
 				altstbSender = self['popup_list2'].getCurrent()[0][0]
 				altstbRef = self['popup_list2'].getCurrent()[0][1]
-				print("[SerienRecorder] select:", chlistSender, stbSender, stbRef, altstbSender, altstbRef)
+				print("[SerienRecorder] select: %s %s %s %s %s" % (chlistSender, stbSender, stbRef, altstbSender, altstbRef))
 				channels = []
 				if stbSender != NO_ASSIGNMENT or altstbSender != NO_ASSIGNMENT:
 					channels.append((stbSender, stbRef, altstbSender, altstbRef, 1, chlistSender.lower()))
@@ -451,7 +460,7 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 			chlistSender = self['list'].getCurrent()[0][0]
 			stbSender = self['popup_list'].getCurrent()[0][0]
 			stbRef = self['popup_list'].getCurrent()[0][1]
-			print("[SerienRecorder] select:", chlistSender, stbSender, stbRef)
+			print("[SerienRecorder] select: %s %s %s" % (chlistSender, stbSender, stbRef))
 			channels = []
 			if stbSender != NO_ASSIGNMENT:
 				channels.append((stbSender, stbRef, 1, chlistSender.lower()))

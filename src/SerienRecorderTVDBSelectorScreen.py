@@ -50,8 +50,11 @@ class TVDBSelectorScreen(Screen):
 		self._numberOfSearchResults = 0
 		self._searchTerm = ""
 
-		if os.path.exists(self._tempDir) is False:
-			os.mkdir(self._tempDir)
+		if not os.path.exists(self._tempDir):
+			try:
+				os.mkdir(self._tempDir)
+			except OSError as e:
+				print("[SerienRecorder] Temp-Verzeichnis kann nicht angelegt werden: %s" % str(e))
 
 		self['headline'] = Label("Welche ID soll für die Serie gespeichert werden?")
 		self['currentIndex'] = Label("%d/%d" % (self._selected_index + 1, len(self._series_list)))
@@ -93,12 +96,15 @@ class TVDBSelectorScreen(Screen):
 				print("[SerienRecorder] Number of search results found = " + str(self._numberOfSearchResults))
 
 				ds = defer.DeferredSemaphore(tokens=5)
-				downloads = [ds.run(self.download, searchResult).addCallback(self.buildList, searchResult).addErrback(self.buildList, searchResult) for searchResult in searchResults]
+				downloads = [ds.run(self.download, searchResult).addCallback(self.buildList, searchResult).addErrback(self.downloadFailed, searchResult) for searchResult in searchResults]
 				defer.DeferredList(downloads).addErrback(self.dataError).addCallback(self.dataFinish)
 			else:
 				self['footer'].setText("Keine Cover gefunden!")
 		except:
 			self['footer'].setText("Fehler bei der Suche nach Covern")
+
+	def getCoverPath(self, searchResult):
+		return self._tempDir + str(searchResult['tvdb_id']) + '.jpg'
 
 	def download(self, searchResult):
 		from twisted.web import client
@@ -112,20 +118,32 @@ class TVDBSelectorScreen(Screen):
 		else:
 			return True
 
+	def downloadFailed(self, error, searchResult):
+		# Remove a partial download, otherwise the cover would never be downloaded again
+		path = self.getCoverPath(searchResult)
+		try:
+			if fileExists(path):
+				os.remove(path)
+		except OSError as e:
+			print("[SerienRecorder] Unvollständiges Cover kann nicht entfernt werden: %s" % str(e))
+
+		return self.buildList(None, searchResult)
+
 	def buildList(self, data, searchResult):
-		name = searchResult['name']
-		overview = searchResult['overview']
-		if len(searchResult['name']) == 0:
-			name = searchResult['original_name']
+		# The series server may return None for empty fields
+		name = searchResult.get('name') or ''
+		overview = searchResult.get('overview') or ''
+		if not name:
+			name = searchResult.get('original_name') or ''
 
-		if len(searchResult['overview']) == 0:
-			overview = searchResult['original_overview']
+		if not overview:
+			overview = searchResult.get('original_overview') or ''
 
-		self._searchResultList.append(((searchResult['tvdb_id'], searchResult['year'], name, overview, self._tempDir + str(searchResult['tvdb_id']) + '.jpg'),))
+		self._searchResultList.append(((searchResult['tvdb_id'], searchResult.get('year'), name, overview, self.getCoverPath(searchResult)),))
 		self['list'].setList(self._searchResultList)
 
 	def dataError(self, error):
-		print("[SerienRecorder] Cover download error = ", error)
+		print("[SerienRecorder] Cover download error = %s" % str(error))
 		self['footer'].setText("Fehler beim Laden der Cover!")
 
 	def dataFinish(self, res):
@@ -134,7 +152,8 @@ class TVDBSelectorScreen(Screen):
 		# Select row
 		if self._series_list[self._selected_index].tvdb_id:
 			try:
-				idx = [i[0] for i in list(*zip(*self._searchResultList))].index(str(self._series_list[self._selected_index].tvdb_id))
+				tvdbIDs = [result[0][0] for result in self._searchResultList]
+				idx = tvdbIDs.index(str(self._series_list[self._selected_index].tvdb_id))
 				self['list'].moveToIndex(idx)
 			except Exception:
 				pass
@@ -185,10 +204,13 @@ class TVDBSelectorScreen(Screen):
 				self.doSearch(searchTerm)
 
 	def enterTVDBID(self):
-			tvdb_id_text = str(self._series_list[self._selected_index].tvdb_id) if self._series_list[self._selected_index].tvdb_id > 0 else ''
-			from Screens.InputBox import InputBox
-			from Components.Input import Input
-			self.session.openWithCallback(self.setTVDBID, InputBox, title="TVDB-ID (zum Löschen eine 0 eingeben):",
+		series = self._series_list[self._selected_index]
+		# tvdb_id may be None or empty - only show it if it is a real number
+		tvdb_id = series.tvdb_id
+		tvdb_id_text = str(tvdb_id) if tvdb_id is not None and str(tvdb_id).isdigit() and int(tvdb_id) > 0 else ''
+		from Screens.InputBox import InputBox
+		from Components.Input import Input
+		self.session.openWithCallback(self.setTVDBID, InputBox, title="TVDB-ID (zum Löschen eine 0 eingeben):",
 		                              windowTitle="TVDB-ID hinzufügen/ändern", text=tvdb_id_text, type=Input.NUMBER)
 
 	def setTVDBID(self, tvdb_id):
@@ -206,7 +228,8 @@ class TVDBSelectorScreen(Screen):
 			self.keyPrevBouquet()
 
 	def cleanup(self, serien_id):
-		for series in self._series_list:
+		# Iterate over a copy - removing from the list while iterating skips entries
+		for series in list(self._series_list):
 			if series.serien_id == serien_id:
 				self._series_list.remove(series)
 

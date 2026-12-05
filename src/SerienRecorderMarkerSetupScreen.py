@@ -126,6 +126,8 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 			self.enable_forceRecording = ConfigYesNo(default=False)
 
 		if str(vps).isdigit():
+			# The value can be a string if it was read from an older database
+			vps = int(vps)
 			self.override_vps = ConfigYesNo(default=True)
 			self.enable_vps = ConfigYesNo(default=bool(vps & 0x1))
 			self.enable_vps_savemode = ConfigYesNo(default=bool(vps & 0x2))
@@ -178,6 +180,8 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 		# each weekday is represented by a bit in the database field
 		# 0 = Monday to 6 = Sunday, so if all weekdays are excluded we got 1111111 = 127
 		if str(excludedWeekdays).isdigit():
+			# The value can be a string if it was read from an older database
+			excludedWeekdays = int(excludedWeekdays)
 			self.enable_excludedWeekdays = ConfigYesNo(default=True)
 			self.excludeMonday = ConfigYesNo(default=bool(excludedWeekdays & (1 << 0)))
 			self.excludeTuesday = ConfigYesNo(default=bool(excludedWeekdays & (1 << 1)))
@@ -443,7 +447,7 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 		# self.setInfoText()
 		try:
 			text = self.HilfeTexte[self['config'].getCurrent()[1]]
-		except:
+		except Exception:
 			text = "Keine Information verfügbar."
 		self["config_information_text"].setText(text)
 
@@ -464,7 +468,7 @@ class serienRecMarkerSetup(serienRecBaseScreen, Screen, ConfigListScreen, Helpab
 		# self.setInfoText()
 		try:
 			text = self.HilfeTexte[self['config'].getCurrent()[1]]
-		except:
+		except Exception:
 			text = "Keine Information verfügbar."
 		self["config_information_text"].setText(text)
 

@@ -93,7 +93,7 @@ class CoverSelectorScreen(Screen):
 		self['list'].setList(self._coverList)
 
 	def dataError(self, error):
-		print("[SerienRecorder] Cover download error = ", error)
+		print("[SerienRecorder] Cover download error = %s" % str(error))
 		self['footer'].setText("Fehler beim Laden der Cover!")
 
 	def dataFinish(self, res):

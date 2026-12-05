@@ -23,7 +23,9 @@ class SRDatabase:
 		try:
 			self._srDBConn = sqlite3.connect(self._dbfilepath)
 			self._srDBConn.isolation_level = None
-			self._srDBConn.text_factory = lambda x: str(x.decode("utf-8"))
+			# toStr() keeps ASCII values unchanged, but avoids a UnicodeEncodeError
+			# with Python 2 for non ASCII series names and titles
+			self._srDBConn.text_factory = lambda x: toStr(x.decode("utf-8"))
 		except Exception as e:
 			print("[SerienRecorder] Unable to connect to database [%s]" % str(e))
 			raise
@@ -247,7 +249,11 @@ class SRDatabase:
 				cur.execute("COMMIT")
 				SRLogger.writeLog("Fremdschlüssel Korrektur wurde erfolgreich durchgeführt.", True)
 		except Exception as e:
-			cur.execute("ROLLBACK")
+			try:
+				cur.execute("ROLLBACK")
+			except Exception:
+				# No transaction was started, e.g. the PRAGMA is not supported by this SQLite
+				pass
 			SRLogger.writeLog("Fremdschlüssel Korrektur konnte nicht durchgeführt werden [%s]." % str(e), True)
 
 		updateSuccessful = True
@@ -577,7 +583,11 @@ class SRDatabase:
 			cur.execute("COMMIT")
 		except Exception as e:
 			result = False
-			cur.execute("ROLLBACK")
+			try:
+				cur.execute("ROLLBACK")
+			except Exception:
+				# The exception was raised before the transaction was started
+				pass
 			SRLogger.writeLog("Fehler beim Aktualisieren der Serien-Marker [%s]." % str(e), True)
 		cur.close()
 		return result
@@ -650,11 +660,14 @@ class SRDatabase:
 
 	def backup(self, backupFilePath):
 		cur = self._srDBConn.cursor()
-		# Lock database
-		cur.execute("begin immediate")
-		shutil.copy(self._dbfilepath, backupFilePath)
-		# Unlock
-		self._srDBConn.rollback()
+		try:
+			# Lock database
+			cur.execute("begin immediate")
+			shutil.copy(self._dbfilepath, backupFilePath)
+		finally:
+			# Unlock the database and release the cursor, even if the copy failed
+			self._srDBConn.rollback()
+			cur.close()
 
 	def hasMarkers(self):
 		cur = self._srDBConn.cursor()
@@ -710,12 +723,12 @@ class SRDatabase:
 
 	def updateBookmark(self, fsID, season, episode):
 		cur = self._srDBConn.cursor()
-		cur.execute("UPDATE OR IGNORE Merkzettel SET AnzahlWiederholungen=AnzahlWiederholungen-1 WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=?", (fsID, str(season).lower(), episode.lower()))
+		cur.execute("UPDATE OR IGNORE Merkzettel SET AnzahlWiederholungen=AnzahlWiederholungen-1 WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=?", (fsID, str(season).lower(), str(episode).lower()))
 		cur.close()
 
 	def removeBookmark(self, fsID, season, episode):
 		cur = self._srDBConn.cursor()
-		cur.execute("DELETE FROM Merkzettel WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND AnzahlWiederholungen<=0", (fsID, str(season).lower(), episode.lower()))
+		cur.execute("DELETE FROM Merkzettel WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND AnzahlWiederholungen<=0", (fsID, str(season).lower(), str(episode).lower()))
 		cur.close()
 
 	def removeBookmarks(self, data):
@@ -797,9 +810,11 @@ class SRDatabase:
 			#cur.execute("SELECT IFNULL(Vorlaufzeit, -1), IFNULL(Nachlaufzeit, -1) FROM Channels WHERE LOWER(WebChannel)=?", [channel.lower()])
 			cur.execute("SELECT IFNULL(Vorlaufzeit, ?), IFNULL(Nachlaufzeit, ?) FROM Channels WHERE LOWER(WebChannel)=?", (globalMarginBefore, globalMarginAfter, channel.lower()))
 		row = cur.fetchone()
-		(margin_before, margin_after) = row
-		
 		cur.close()
+		if not row:
+			# The marker exists, but is not assigned to this channel - use the global values
+			return globalMarginBefore, globalMarginAfter
+		(margin_before, margin_after) = row
 		return margin_before, margin_after
 
 	def getVPS(self, fsID, channel):
@@ -809,6 +824,8 @@ class SRDatabase:
 		row = cur.fetchone()
 		if row:
 			(result,) = row
+		# vps is NULL if neither the marker nor the channel defines a value
+		result = result or 0
 		cur.close()
 		return bool(result & 0x1), bool(result & 0x2)
 
@@ -1007,7 +1024,8 @@ class SRDatabase:
 		cur.execute("SELECT AufnahmeVerzeichnis, Staffelverzeichnis, Vorlaufzeit, Nachlaufzeit, AnzahlWiederholungen, AufnahmezeitVon, AufnahmezeitBis, preferredChannel, useAlternativeChannel, vps, excludedWeekdays, tags, addToDatabase, updateFromEPG, skipSeriesServer, autoAdjust, epgSeriesName, kindOfTimer, forceRecording, timerSeriesName FROM SerienMarker WHERE ID=?", [seriesID])
 		row = cur.fetchone()
 		if not row:
-			row = (None, -1, None, None, None, None, None, 1, -1, None, None, "", 1, 1, 1, 1, None, None)
+			# Must contain the same number of values as the SELECT statement has columns
+			row = (None, -1, None, None, None, None, None, 1, -1, None, None, "", 1, 1, 1, 1, None, None, None, None)
 		cur.close()
 		return row
 
@@ -1291,7 +1309,7 @@ class SRDatabase:
 	def timerExists(self, channel, fsID, season, episode, startUnixtimeLowBound, startUnixtimeHighBound):
 		cur = self._srDBConn.cursor()
 		sql = "SELECT COUNT(*) FROM AngelegteTimer WHERE LOWER(webChannel)=? AND fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND StartZeitstempel>=? AND StartZeitstempel<=?"
-		cur.execute(sql, (channel.lower(), fsID, str(season).lower(), episode.lower(), startUnixtimeLowBound, startUnixtimeHighBound))
+		cur.execute(sql, (channel.lower(), fsID, str(season).lower(), str(episode).lower(), startUnixtimeLowBound, startUnixtimeHighBound))
 		found = (cur.fetchone()[0] > 0)
 		cur.close()
 		return found
@@ -1598,6 +1616,7 @@ class SRDatabase:
 
 
 	def addToTimerList(self, series, fsID, fromEpisode, toEpisode, season, episodeTitle, startUnixtime, stbRef, webChannel, eit, activated):
+		season = str(season)
 		if season.startswith('0') and len(season) > 1:
 			season = season[1:]
 		
@@ -1764,7 +1783,9 @@ class SRTempDatabase:
 		self._tempDBConn = sqlite3.connect(":memory:")
 		#self._tempDBConn = sqlite3.connect("/etc/enigma2/SerienRecorderTemp.db")
 		self._tempDBConn.isolation_level = None
-		self._tempDBConn.text_factory = lambda x: str(x.decode("utf-8"))
+		# toStr() keeps ASCII values unchanged, but avoids a UnicodeEncodeError
+		# with Python 2 for non ASCII series names and titles
+		self._tempDBConn.text_factory = lambda x: toStr(x.decode("utf-8"))
 
 	def beginTransaction(self):
 		self._tempDBConn.execute("begin")
@@ -1862,9 +1883,9 @@ class SRTempDatabase:
 	def removeTransmission(self, fsID, season, episode, title, startUnixtime, stbRef):
 		cur = self._tempDBConn.cursor()
 		if title:
-			cur.execute("DELETE FROM GefundeneFolgen WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND LOWER(Title)=? AND StartTime=? AND LOWER(ServiceRef)=?", (fsID, str(season).lower(), episode.lower(), title.lower(), startUnixtime, stbRef.lower()))
+			cur.execute("DELETE FROM GefundeneFolgen WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND LOWER(Title)=? AND StartTime=? AND LOWER(ServiceRef)=?", (fsID, str(season).lower(), str(episode).lower(), title.lower(), startUnixtime, stbRef.lower()))
 		else:
-			cur.execute("DELETE FROM GefundeneFolgen WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND StartTime=? AND LOWER(ServiceRef)=?", (fsID, str(season).lower(), episode.lower(), startUnixtime, stbRef.lower()))
+			cur.execute("DELETE FROM GefundeneFolgen WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=? AND StartTime=? AND LOWER(ServiceRef)=?", (fsID, str(season).lower(), str(episode).lower(), startUnixtime, stbRef.lower()))
 		cur.close()
 
 	def countTransmissions(self, source):

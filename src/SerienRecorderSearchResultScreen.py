@@ -125,6 +125,9 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		return serien_name, serien_info, serien_alias, serien_wlid, serien_fsid
 
 	def changeTVDBID(self):
+		if self.loading or self['menu_list'].getCurrent() is None:
+			return
+
 		from .SerienRecorderScreenHelpers import EditTVDBID
 		(serien_name, serien_info, serien_alias, serien_wlid, serien_fsid) = self.getCurrentSelection()
 		series_list = [EditTVDBID.Series(serien_name, None, serien_wlid, serien_fsid, 0)]
@@ -158,6 +161,12 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		self.results(searchResults.getData())
 
 	def results(self, resultlist):
+		if not resultlist:
+			print("[SerienRecorder] Suche lieferte kein Ergebnis.")
+			self['title'].setText("Die Suche konnte nicht ausgeführt werden.")
+			self.loading = False
+			return
+
 		(startOffset, moreResults, searchResults) = resultlist
 		self.resultlist.extend(searchResults)
 		self['title'].setText("Die Suche nach ' %s ' ergab %s Treffer." % (self.serien_name, str(len(self.resultlist))))
@@ -277,6 +286,9 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		self.getCover()
 
 	def wunschliste(self):
+		if self.loading or self['menu_list'].getCurrent() is None:
+			return
+
 		serien_fsid = self['menu_list'].getCurrent()[0][4]
 		super(self.__class__, self).wunschliste(serien_fsid)
 

@@ -122,6 +122,7 @@ def getEmailData():
 		result, data = mail.uid('fetch', latest_email_uid, '(RFC822)')
 	except Exception as e:
 		SRLogger.writeLog("TV-Planer: Laden der E-Mail fehlgeschlagen [%s]" % str(e), True)
+		mail.logout()
 		return None
 
 	mail.logout()
@@ -156,7 +157,7 @@ def getEmailData():
 	html = html.replace('=3D', '=')
 
 	# Repair incorrect tags in 'IM STREAM' table rows
-	html = re.sub('(IM STREAM.*?)(<\/em><\/div>)', '\\1', html, flags=re.S)
+	html = re.sub(r'(IM STREAM.*?)(<\/em><\/div>)', '\\1', html, flags=re.S)
 
 	try:
 
@@ -202,9 +203,9 @@ def getEmailData():
 		tables = parser.getElementsByTagName('table')
 
 		# Initialize regular expressions
-		date_regexp = re.compile('.*TV-Planer.*?den ([0-3][0-9]\.[0-1][0-9]\.20[0-9][0-9])\s.(?:\(ab (.*?) Uhr\))?')
-		url_title_regexp = re.compile('.*<a href="([^\?]+)(?:\?.*)?".*><strong.*>(.*)</strong>')
-		endtime_regexp = re.compile('.*bis:\s(.*)\sUhr.*')
+		date_regexp = re.compile(r'.*TV-Planer.*?den ([0-3][0-9]\.[0-1][0-9]\.20[0-9][0-9])\s.(?:\(ab (.*?) Uhr\))?')
+		url_title_regexp = re.compile(r'.*<a href="([^\?]+)(?:\?.*)?".*><strong.*>(.*)</strong>')
+		endtime_regexp = re.compile(r'.*bis:\s(.*)\sUhr.*')
 
 		# Get date and time of TV-Planer
 		header = toStr(tables[1].getAllChildNodes().getElementsByTagName('div')[0].textContent)
@@ -308,7 +309,7 @@ def getEmailData():
 				transmissiontype = '[ Serie ]'
 			else:
 				SRLogger.writeLog("' %s ' - Ungültige URL [%s]" % (seriesname, str(url)), True)
-				print("[SerienRecorder] TV-Planer: ' %s ' - Invalid URL [%s]" % seriesname, str(url))
+				print("[SerienRecorder] TV-Planer: ' %s ' - Invalid URL [%s]" % (seriesname, str(url)))
 				continue
 
 			# get fernsehserie ID from URL
@@ -418,6 +419,7 @@ def getEmailData():
 			SRLogger.writeLog("%s für ' %s ' konnte wegen eines Fehlers nicht angelegt werden [%s]" % (marker_type, seriesname, str(e)), True)
 			print("[SerienRecorder] TV-Planer: %s - %s could not been created [%s]" % (seriesname, marker_type, str(e)))
 
+	database.close()
 	return transmissiondict
 
 
@@ -464,7 +466,7 @@ def imaptest(session):
 	try:
 		def parse_mailbox(data):
 			import re
-			matches = re.match('\((.*?)\)\s"?(.*?)"?\s"?(.*?)"?$', data)
+			matches = re.match(r'\((.*?)\)\s"?(.*?)"?\s"?(.*?)"?$', data)
 			return matches.group(1), matches.group(2), matches.group(3)
 
 		SRLogger.writeLog("Versuche Postfächer vom E-Mail Server abzurufen...", True)

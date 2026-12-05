@@ -528,14 +528,12 @@ def saveSettings():
 
 
 def resetSettings():
-	writeSettings = open("/etc/enigma2/settings_new", "w")
-	readSettings = open("/etc/enigma2/settings", "r")
-	for rawData in readSettings.readlines():
-		data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
-		if not data:
-			writeSettings.write(rawData)
-	writeSettings.close()
-	readSettings.close()
+	with open("/etc/enigma2/settings", "r") as readSettings:
+		with open("/etc/enigma2/settings_new", "w") as writeSettings:
+			for rawData in readSettings.readlines():
+				data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
+				if not data:
+					writeSettings.write(rawData)
 	if fileExists("/etc/enigma2/settings_new"):
 		shutil.move("/etc/enigma2/settings_new", "/etc/enigma2/settings")
 	configfile.load()
@@ -599,6 +597,7 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		if config.plugins.serienRec.showAdvice.value:
 			self.onShown.append(self.showAdvice)
 		self.onLayoutFinish.append(self.setSkinProperties)
+		self.onClose.append(self.__onClose)
 
 	def showAdvice(self):
 		self.onShown.remove(self.showAdvice)
@@ -704,34 +703,34 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		self.session.openWithCallback(self.importSettings, MessageBox, "Soll die Konfiguration aus der Datei 'Config.backup' im Verzeichnis '%s' geladen werden?" % serienRecMainPath, MessageBox.TYPE_YESNO, default = False)
 
 	def importSettings(self, answer=False):
-		if answer:
-			writeSettings = open("/etc/enigma2/settings_new", "w")
+		if not answer:
+			return
 
-			readSettings = open("/etc/enigma2/settings", "r")
-			for rawData in readSettings.readlines():
-				data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
-				if not data:
-					writeSettings.write(rawData)
+		serienRecMainPath = os.path.dirname(__file__)
+		configBackup = "%s/Config.backup" % serienRecMainPath
 
-			serienRecMainPath = os.path.dirname(__file__)
+		if not fileExists(configBackup):
+			self.session.open(MessageBox, "Die Datei 'Config.backup' wurde im Verzeichnis '%s' nicht gefunden." % serienRecMainPath, MessageBox.TYPE_INFO, timeout = 10)
+			return
 
-			if fileExists("%s/Config.backup" % serienRecMainPath):
-				readConfFile = open("%s/Config.backup" % serienRecMainPath, "r")
-				for rawData in readConfFile.readlines():
-					writeSettings.write(rawData)
+		with open("/etc/enigma2/settings", "r") as readSettings:
+			with open("/etc/enigma2/settings_new", "w") as writeSettings:
+				for rawData in readSettings.readlines():
+					data = re.findall('\Aconfig.plugins.serienRec.(.*?)=(.*?)\Z', rawData.rstrip(), re.S)
+					if not data:
+						writeSettings.write(rawData)
 
-				writeSettings.close()
-				readSettings.close()
+				with open(configBackup, "r") as readConfFile:
+					for rawData in readConfFile.readlines():
+						writeSettings.write(rawData)
 
-				if fileExists("/etc/enigma2/settings_new"):
-					shutil.move("/etc/enigma2/settings_new", "/etc/enigma2/settings")
+		if fileExists("/etc/enigma2/settings_new"):
+			shutil.move("/etc/enigma2/settings_new", "/etc/enigma2/settings")
 
-				configfile.load()
-				ReadConfigFile()
-				self.changedEntry()
-				self.setupModified = True
-			else:
-				self.session.open(MessageBox, "Die Datei 'Config.backup' wurde im Verzeichnis '%s' nicht gefunden." % serienRecMainPath, MessageBox.TYPE_INFO, timeout = 10)
+		configfile.load()
+		ReadConfigFile()
+		self.changedEntry()
+		self.setupModified = True
 
 	def updateTextAndButtons(self):
 		try:

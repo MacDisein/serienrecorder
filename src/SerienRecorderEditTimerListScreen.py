@@ -247,7 +247,7 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 		if len(self.aToEpisode) == 0:
 			self.aToEpisode = self.aFromEpisode
 
-		if self.aToEpisode is None: # or self.aFromEpisode is None or self.aStaffel is None:
+		if not self.aToEpisode: # or self.aFromEpisode is None or self.aStaffel is None:
 			return
 
 		print("[SerienRecorder] Staffel: %s" % self.aStaffel)
@@ -329,6 +329,9 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 			self.session.openWithCallback(self.onCloseUndoTimerList, serienRecUndoTimerList)
 
 	def previousSeries(self):
+		if not self.addedlist_tmp:
+			return
+
 		(selected_serien_name, selected_serien_wlid, selected_serien_fsid) = self.getCurrentSelection()
 		selectedIndex = self['menu_list'].getSelectedIndex()
 		for i, (txt, row_id, serie, staffel, episode, title, start_time, webChannel, serien_fsid) in reversed(list(enumerate(self.addedlist_tmp[:selectedIndex]))):
@@ -338,6 +341,9 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 		self.getCover()
 
 	def nextSeries(self):
+		if not self.addedlist_tmp:
+			return
+
 		(selected_serien_name, selected_serien_wlid, selected_serien_fsid) = self.getCurrentSelection()
 		selectedIndex = self['menu_list'].getSelectedIndex()
 		for i, (txt, row_id, serie, staffel, episode, title, start_time, webChannel, serien_fsid) in list(enumerate(self.addedlist_tmp[selectedIndex:])):
@@ -388,7 +394,6 @@ class serienRecEditTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 		else:
 			if self.changed:
 				self.session.openWithCallback(self.callDeleteMsg, MessageBox, "Sollen die Änderungen gespeichert werden?", MessageBox.TYPE_YESNO, default = True)
-				self.close()
 			else:
 				self.database.rollbackTransaction()
 				self.close()

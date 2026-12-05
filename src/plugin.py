@@ -34,7 +34,6 @@ def movielist(session, service, **kwargs):
 		from .SerienRecorderSearchResultScreen import serienRecSearchResultScreen
 
 		initDB()
-		session.open(serienRecSearchResultScreen, seriesName)
 		session.openWithCallback(handleSeriesSearchEnd, serienRecSearchResultScreen, seriesName)
 
 # Event Info

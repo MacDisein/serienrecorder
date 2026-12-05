@@ -96,19 +96,19 @@ class serienRecShowConflicts(serienRecBaseScreen, Screen, HelpableScreen):
 			self.readConflicts()
 
 	def readConflicts(self):
-		conflicts = self.database.getTimerConflicts()
-		for conflict in conflicts:
-			(zeile, start_time, webChannel) = conflict
+		# clear the list before rebuilding it, otherwise the entries are added again on every refresh
+		self.conflictsListe = []
+		dateFormat = "%d.%m.%Y - %H:%M"
+
+		for (zeile, start_time, webChannel) in self.database.getTimerConflicts():
 			data = zeile.split('/')
-			if data:
-				self.conflictsListe.append(("%s" % data[0].strip()))
-				self.conflictsListe.append(("    @ %s (%s) in Konflikt mit:" %
-				(webChannel, time.strftime("%d.%m.%Y - %H:%M", time.localtime(start_time)))))
-				data = data[1:]
-				for row2 in data:
-					self.conflictsListe.append(("            -> %s" % row2.strip()))
-				self.conflictsListe.append(("-" * 100))
-				self.conflictsListe.append("")
+			self.conflictsListe.append("%s" % data[0].strip())
+			self.conflictsListe.append("    @ %s (%s) in Konflikt mit:" %
+				(webChannel, time.strftime(dateFormat, time.localtime(int(start_time)))))
+			for row2 in data[1:]:
+				self.conflictsListe.append("            -> %s" % row2.strip())
+			self.conflictsListe.append("-" * 100)
+			self.conflictsListe.append("")
 		self.chooseMenuList.setList(list(map(self.buildList, self.conflictsListe)))
 
 	@staticmethod

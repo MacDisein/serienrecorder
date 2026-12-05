@@ -106,7 +106,7 @@ class serienRecUndoTimerList(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def getCurrentSelection(self):
 		if self['menu_list'].getCurrent() is None:
-			return None, None, None
+			return None, None, None, None
 		created = self['menu_list'].getCurrent()[0][0]
 		series_name = self['menu_list'].getCurrent()[0][3]
 		series_fsid = self['menu_list'].getCurrent()[0][4]

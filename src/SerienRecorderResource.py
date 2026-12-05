@@ -201,7 +201,7 @@ class ApiGetCoverResource(ApiImageResource):
 				posterURL = SeriesServer().doGetCoverURL(0, fs_id)
 				if posterURL:
 					import requests
-					response = requests.get(posterURL)
+					response = requests.get(posterURL, timeout=10)
 					if response.status_code == 200:
 						with open(cover_file_path, 'wb') as f:
 							f.write(response.content)
@@ -299,11 +299,15 @@ class ApiSetTVDBCoverResource(ApiBaseResource):
 		targetPath = "%s%s.jpg" % (config.plugins.serienRec.coverPath.value, data['fsid'])
 
 		import requests
-		response = requests.get(data['url'].encode('utf-8'))
-		if response.status_code == 200:
-			with open(targetPath, 'wb') as f:
-				f.write(response.content)
-		else:
+		try:
+			response = requests.get(data['url'].encode('utf-8'), timeout=10)
+			if response.status_code == 200:
+				with open(targetPath, 'wb') as f:
+					f.write(response.content)
+			else:
+				result = False
+		except Exception as e:
+			print("[SerienRecorder] ApiSetTVDBCover: %s" % str(e))
 			result = False
 		return self.returnResult(req, True, result)
 
@@ -474,7 +478,7 @@ class ApiSetMarkerChannelsResource(ApiBaseResource):
 				channels = ['Alle',]
 			else:
 				channels = database.getMarkerChannels(data['fsid'], False)
-			channels = str(channels).replace("[", "").replace("]", "").replace("'", "").replace('"', "")
+			channels = ", ".join([toStr(channel) for channel in channels])
 
 		return self.returnResult(req, True, channels)
 
@@ -488,7 +492,11 @@ class ApiGetMarkerSeasonSettingsResource(ApiBaseResource):
 		from .SerienRecorderDatabase import SRDatabase
 		from .SerienRecorder import serienRecDataBaseFilePath
 		database = SRDatabase(serienRecDataBaseFilePath)
-		(ID, allSeasonsFrom, fromEpisode, timerForSpecials) = database.getMarkerSeasonSettings(fs_id)
+		markerSettings = database.getMarkerSeasonSettings(fs_id)
+		if not markerSettings:
+			# Unknown fsID - use the same defaults as getMarkerSeasonAndChannelSettings()
+			markerSettings = (0, 999999, 0, 0)
+		(ID, allSeasonsFrom, fromEpisode, timerForSpecials) = markerSettings
 		markerSeasons = database.getAllowedSeasons(ID, allSeasonsFrom)
 		data = {
 			'id' : ID,
@@ -787,7 +795,7 @@ class ApiGetMarkerSettingsResource(ApiBaseResource):
 class ApiSetMarkerSettingsResource(ApiBaseResource):
 	def render_POST(self, req):
 		print("[SerienRecorder] ApiSetMarkerSettings")
-		print(req.content.getvalue)
+		print(req.content.getvalue())
 
 		data = json.loads(req.content.getvalue())
 		results = []
@@ -1684,9 +1692,13 @@ class ApiRemoveTimerBySeasonResource(ApiBaseResource):
 		from .SerienRecorder import serienRecDataBaseFilePath
 		database = SRDatabase(serienRecDataBaseFilePath)
 
-		(ID, allSeasonsFrom, fromEpisode, timerForSpecials) = database.getMarkerSeasonSettings(data['fsid'])
+		markerSettings = database.getMarkerSeasonSettings(data['fsid'])
+		if not markerSettings:
+			# Unknown fsID - there is nothing to remove
+			return self.returnResult(req, True, 0)
+		(ID, allSeasonsFrom, fromEpisode, timerForSpecials) = markerSettings
 		seasonList = database.getAllowedSeasons(ID, allSeasonsFrom)
-		print("[SerienRecorder] callCleanupTimer", ID, allSeasonsFrom, fromEpisode, timerForSpecials, seasonList)
+		print("[SerienRecorder] callCleanupTimer [%s] [%s] [%s] [%s] [%s]" % (str(ID), str(allSeasonsFrom), str(fromEpisode), str(timerForSpecials), str(seasonList)))
 		numberOfRemovedTimers = database.removeTimersBySeason(data['fsid'], allSeasonsFrom, fromEpisode, seasonList, bool(timerForSpecials))
 
 		return self.returnResult(req, True, numberOfRemovedTimers)
@@ -1777,10 +1789,8 @@ class ApiGetLogResource(ApiBaseResource):
 		logFilePath = SRLogger.getLogFilePath()
 		
 		if fileExists(logFilePath):
-
-			logFile = open(logFilePath, "r")
-			content = logFile.read()
-			logFile.close()
+			with open(logFilePath, "r") as logFile:
+				content = logFile.read()
 
 			data = { 'path': logFilePath, 'content' : content }
 			
@@ -1817,9 +1827,8 @@ class ApiGetChangelogResource(ApiBaseResource):
 
 		content = None
 		if fileExists(SERIENRECORDER_WEBINTERFACE_CHANGELOGPATH):
-			changelogFile = open(SERIENRECORDER_WEBINTERFACE_CHANGELOGPATH, "r")
-			content = changelogFile.read()
-			changelogFile.close()
+			with open(SERIENRECORDER_WEBINTERFACE_CHANGELOGPATH, "r") as changelogFile:
+				content = changelogFile.read()
 
 		return self.returnResult(req, True, content)
 

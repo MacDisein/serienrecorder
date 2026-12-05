@@ -25,14 +25,14 @@ class serienRecNewRunAutoCheckScreen(Screen):
 	screenHeight = 120
 	if DESKTOP_WIDTH > 1280:
 		factor = 1.5
-		screenWidth *= factor
-		screenHeight *= factor
+		screenWidth = int(screenWidth * factor)
+		screenHeight = int(screenHeight * factor)
 
 	skin = """
 			<screen name="SerienRecorderAutoCheck" position="%d,%d" size="%d,%d" title="%s" backgroundColor="#26181d20" flags="wfNoBorder">
 				<widget name="headline" position="10,20" size="%d,40" foregroundColor="#00ff4a3c" backgroundColor="#26181d20" transparent="1" font="Regular;26" valign="center" halign="left" />
 				<widget name="progressslider" position="10,75" size="%d,25" borderWidth="1" zPosition="1" backgroundColor="#00242424"/>
-			</screen>""" % ((DESKTOP_WIDTH - screenWidth) / 2, (DESKTOP_HEIGHT - screenHeight) / 2, screenWidth, screenHeight, "SerienRecorder Timer-Suchlauf", screenWidth - 20, screenWidth - 20)
+			</screen>""" % ((DESKTOP_WIDTH - screenWidth) // 2, (DESKTOP_HEIGHT - screenHeight) // 2, screenWidth, screenHeight, "SerienRecorder Timer-Suchlauf", screenWidth - 20, screenWidth - 20)
 
 	def __init__(self, session, version):
 		self.session = session
@@ -190,11 +190,14 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			self['title'].setText("Timer-Suchlauf abgeschlossen")
 
 			from .SerienRecorderLogWriter import SRLogger
-			logFileHandle = open(SRLogger.getLogFilePath(), "r")
-			for zeile in logFileHandle.readlines():
-				if (not config.plugins.serienRec.logWrapAround.value) or (len(zeile.strip()) > 0):
-					self.logliste.append(zeile)
-			logFileHandle.close()
+			self.logliste = []
+			try:
+				with open(SRLogger.getLogFilePath(), "r") as logFileHandle:
+					for zeile in logFileHandle:
+						if (not config.plugins.serienRec.logWrapAround.value) or (len(zeile.strip()) > 0):
+							self.logliste.append(zeile)
+			except IOError as e:
+				print("[SerienRecorder] Log-Datei konnte nicht gelesen werden: %s" % str(e))
 			self.chooseMenuList.setList(list(map(self.buildList, self.logliste)))
 			if config.plugins.serienRec.logScrollLast.value:
 				count = len(self.logliste)

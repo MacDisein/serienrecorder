@@ -187,14 +187,19 @@ class serienRecTimer:
 		timerFound = False
 		print("[SerienRecorder] Iterate box timers to update timer: " + title)
 
+		# These values do not change inside the loop - do not recalculate them for every timer on the box
+		serien_time_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(serien_time)))
+		stbRefLower = str(stbRef).lower()
+		# Die EventID wird in der Schleife mehrfach gebraucht - einmal in eine Zahl umwandeln (None/0 bleiben 0)
+		eit = int(eit) if eit else 0
+
 		for timer in timer_list:
 			if timer and timer.service_ref:
 				# skip all timer with false service ref
-				serien_time_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(serien_time)))
 				timer_begin_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(timer.begin)))
 
-				print("[SerienRecorder] Get box timer for update: [%s] [%s / %s] [%s (%s) / %s (%s)]" % (timer.name, str(timer.service_ref).lower(), str(stbRef).lower(), timer_begin_str, str(timer.begin), serien_time_str, str(serien_time)))
-				if (str(timer.service_ref).lower() == str(stbRef).lower()) and (str(timer.begin) == str(serien_time)):
+				print("[SerienRecorder] Get box timer for update: [%s] [%s / %s] [%s (%s) / %s (%s)]" % (timer.name, str(timer.service_ref).lower(), stbRefLower, timer_begin_str, str(timer.begin), serien_time_str, str(serien_time)))
+				if (str(timer.service_ref).lower() == stbRefLower) and (str(timer.begin) == str(serien_time)):
 					# Timer gefunden, weil auf dem richtigen Sender und Startzeit im Timer entspricht Startzeit in SR DB
 					print("[SerienRecorder] Timer found")
 					timerFound = True
@@ -204,7 +209,7 @@ class serienRecTimer:
 					updateEIT = False
 					old_eit = timer.eit
 					print("[SerienRecorder] EIT: [%s]" % str(timer.eit) + " / " + str(eit))
-					if timer.eit != int(eit) and int(eit) != 0:
+					if timer.eit != eit and eit != 0:
 						timer.eit = eit
 						# Respect VPS settings if eit is available now
 						if SerienRecorder.VPSPluginAvailable and eit != 0:
@@ -231,7 +236,7 @@ class serienRecTimer:
 					updateEndTime = False
 					old_endTime = timer.end
 					if end_unixtime is not None:
-						timer_end_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(end_unixtime)))
+						timer_end_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(timer.end)))
 						end_unixtime_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(end_unixtime)))
 						print("[SerienRecorder] End: [%s (%s)] / %s (%s)" % (timer_end_str, str(timer.end), end_unixtime_str, str(end_unixtime)))
 						if end_unixtime and timer.end != end_unixtime and abs(end_unixtime - timer.end) > 30:
@@ -857,7 +862,7 @@ class serienRecTimer:
 					print("[SerienRecorder] ' %s ' - ACHTUNG! → %s" % (label_serie, result["message"]))
 					SRLogger.writeLog("' %s ' - ACHTUNG! → %s" % (label_serie, result["message"]), True)
 		else:
-			print("[SerienRecorde] Tuner belegt ' %s %s '" % (label_serie, show_start))
+			print("[SerienRecorder] Tuner belegt ' %s %s '" % (label_serie, show_start))
 			SRLogger.writeLog("Tuner belegt: ' %s ' %s" % (label_serie, show_start), True)
 		return False
 
@@ -1129,35 +1134,28 @@ class serienRecBoxTimer:
 	def removeTimerEntry(serien_name, start_time, eit=0):
 
 		recordHandler = NavigationInstance.instance.RecordTimer
-		removed = False
-		print("[SerienRecorder] try to remove enigma2 Timer:", serien_name, start_time)
+		print("[SerienRecorder] try to remove enigma2 Timer: %s [%s]" % (serien_name, start_time))
+
+		def removeMatchingTimers(timers):
+			removedAny = False
+			for timer in timers:
+				if timer and timer.service_ref:
+					if eit > 0 and timer.eit == eit:
+						# Timer über die EventID gefunden - wie bisher nur den ersten Treffer entfernen
+						recordHandler.removeEntry(timer)
+						return True
+					if str(timer.name) == serien_name and int(timer.begin) == int(start_time):
+						# Es können mehrere Timer passen - deshalb hier nicht abbrechen
+						recordHandler.removeEntry(timer)
+						removedAny = True
+			return removedAny
 
 		# entferne aktivierte Timer
-		for timer in recordHandler.timer_list:
-			if timer and timer.service_ref:
-				if eit > 0:
-					if timer.eit == eit:
-						recordHandler.removeEntry(timer)
-						removed = True
-						break
-				if str(timer.name) == serien_name and int(timer.begin) == int(start_time):
-					# if str(timer.service_ref) == entry_dict['channelref']:
-					recordHandler.removeEntry(timer)
-					removed = True
+		removed = removeMatchingTimers(recordHandler.timer_list)
 
 		# entferne deaktivierte Timer
 		if not removed:
-			for timer in recordHandler.processed_timers:
-				if timer and timer.service_ref:
-					if eit > 0:
-						if timer.eit == eit:
-							recordHandler.removeEntry(timer)
-							removed = True
-							break
-					if str(timer.name) == serien_name and int(timer.begin) == int(start_time):
-						# if str(timer.service_ref) == entry_dict['channelref']:
-						recordHandler.removeEntry(timer)
-						removed = True
+			removed = removeMatchingTimers(recordHandler.processed_timers)
 
 		return removed
 

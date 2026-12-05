@@ -43,10 +43,13 @@ class checkGitHubUpdate:
 			import http.client as httplib
 
 		conn = httplib.HTTPSConnection("api.github.com", timeout=10, port=443)
-		conn.request(url="/repos/einfall/serienrecorder/releases/latest", method="GET", headers={
-			'User-Agent': 'Mozilla/5.0 (Windows; U; Windows NT 6.1; en-US;rv:1.9.2.3) Gecko/20100401 Firefox/3.6.3 ( .NET CLR 3.5.30729)', })
-		rawData = conn.getresponse()
-		return json.load(rawData)
+		try:
+			conn.request(url="/repos/einfall/serienrecorder/releases/latest", method="GET", headers={
+				'User-Agent': 'Mozilla/5.0 (Windows; U; Windows NT 6.1; en-US;rv:1.9.2.3) Gecko/20100401 Firefox/3.6.3 ( .NET CLR 3.5.30729)', })
+			rawData = conn.getresponse()
+			return json.load(rawData)
+		finally:
+			conn.close()
 
 	###################################################################################
 	# SerienRecorder Webinterface Update
@@ -78,7 +81,7 @@ class checkGitHubUpdate:
 			os.remove(filePath)
 
 		import requests
-		response = requests.get(downloadURL)
+		response = requests.get(downloadURL, timeout=30)
 		if response.status_code == 200:
 			with open(filePath, 'wb') as f:
 				f.write(response.content)
@@ -264,8 +267,13 @@ class checkGitHubUpdateScreen(Screen):
 	def iso8610ToLocalTime(self, iso8601_string):
 		from datetime import datetime
 		import calendar
-		
-		dt_utc = datetime.strptime("2026-07-17T17:26:38Z", '%Y-%m-%dT%H:%M:%SZ')
+
+		try:
+			dt_utc = datetime.strptime(str(iso8601_string), '%Y-%m-%dT%H:%M:%SZ')
+		except ValueError:
+			# unknown format - show the value as it is delivered
+			return str(iso8601_string)
+
 		timestamp = calendar.timegm(dt_utc.timetuple())
 		dt_local = datetime.fromtimestamp(timestamp)
 
@@ -356,7 +364,11 @@ class checkGitHubUpdateScreen(Screen):
 			else:
 				kBytesDownloaded = 0
 
-			self.progress = int((kBytesDownloaded / self.downloadFileSize) * 100)
+			# float division is needed for Python 2 - otherwise the progress stays 0 until the download is finished
+			if self.downloadFileSize:
+				self.progress = int(100.0 * kBytesDownloaded / self.downloadFileSize)
+			else:
+				self.progress = 0
 			self['status'].setText("%s / %s kB (%s%%)" % (kBytesDownloaded, self.downloadFileSize, self.progress))
 
 		self['progressslider'].setValue(self.progress)
@@ -397,7 +409,8 @@ class checkGitHubUpdateScreen(Screen):
 		else:
 			self.downloadError()
 
-	def downloadError(self):
+	def downloadError(self, error=None):
+		# error is set when the method is called as errback of the download
 		self.stopProgressTimer()
 		Notifications.AddPopup("Der Download der neuen SerienRecorder Version ist fehlgeschlagen.\nDas Update wird abgebrochen.", type=MessageBox.TYPE_INFO, timeout=10)
 		self.close()

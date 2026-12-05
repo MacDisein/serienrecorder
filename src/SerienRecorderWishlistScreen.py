@@ -252,7 +252,8 @@ class serienRecWishlistScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 		zeile = self['menu_list'].getCurrent()[0]
 		(title, serie, staffel, episode, wlID, fsID) = zeile
-		self.dbData.append((fsID, str(staffel).lower(), episode.lower()))
+		# Episode may be returned as number by the database - str() avoids an AttributeError
+		self.dbData.append((fsID, str(staffel).lower(), str(episode).lower()))
 		self.wishlist.remove(zeile)
 		self.chooseMenuList.setList(list(map(self.buildList, self.wishlist)))
 		self.delAdded = True

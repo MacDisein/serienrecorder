@@ -24,6 +24,15 @@ from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderLogWriter import SRLogger
 
+
+def getSeasonSortKey(value):
+	# Python 3 cannot compare int and str - build one consistent sort key for both
+	value = str(value)
+	if value.isdigit():
+		return 0, int(value), ""
+	return 1, 0, value.lower()
+
+
 class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 	def __init__(self, session, seriesName, seriesWLID):
 		serienRecBaseScreen.__init__(self, session)
@@ -143,20 +152,21 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def resultsEpisodes(self, data):
 		self.maxPages = 1
-		self.episodes_list_cache[self.page] = []
+		episodes = data.get("episodes", [])
+		episodeList = []
 
-		for episode in data["episodes"]:
+		for episode in episodes:
 			if "title" in episode:
 				title = toStr(episode["title"])
 			else:
 				title = "-"
 
-			activeTimer = self.isTimerAdded(episode["season"], episode["episode"], episode["title"])
-			self.episodes_list_cache[self.page].append(
-				[episode["season"], episode["episode"], episode["id"], title, activeTimer])
+			activeTimer = self.isTimerAdded(episode["season"], episode["episode"], title)
+			episodeList.append([episode["season"], episode["episode"], episode["id"], title, activeTimer])
 
-		self.chooseMenuList.setList(list(map(self.buildList_episodes, self.episodes_list_cache[self.page])))
-		self.numberOfEpisodes = data["numEpisodes"]
+		self.episodes_list_cache[self.page] = episodeList
+		self.chooseMenuList.setList(list(map(self.buildList_episodes, episodeList)))
+		self.numberOfEpisodes = data.get("numEpisodes", 0)
 
 		self.loading = False
 		self.showPages()
@@ -239,8 +249,8 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 			zeile = zeile.replace(" - dump", " - %s" % "(Manuell hinzugefügt !!)").replace(" - webdump", " - %s" % "(Manuell übers Webinterface hinzugefügt !!)")
 			addedlist.append((zeile, self.serien_name, Staffel, Episode, title, start_time, webChannel))
 
-		addedlist.sort(key=lambda x: (x[1].lower(), int(x[2]) if x[2].isdigit() else x[2].lower(), int(x[3]) if x[3].isdigit() else x[3].lower()))
-		return addedlist[:]
+		addedlist.sort(key=lambda x: (x[1].lower(), getSeasonSortKey(x[2]), getSeasonSortKey(x[3])))
+		return addedlist
 
 	def buildList_timer(self, entry):
 		(zeile, Serie, Staffel, Episode, title, start_time, webChannel) = entry
