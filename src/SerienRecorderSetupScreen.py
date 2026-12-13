@@ -12,7 +12,7 @@ from Tools.Directories import fileExists
 
 import time, shutil, os, re, random
 
-from .SerienRecorderScreenHelpers import serienRecBaseScreen, buttonText_na, updateMenuKeys, InitSkin, setSkinProperties, SelectSkin
+from .SerienRecorderScreenHelpers import serienRecBaseScreen, buttonText_na, updateMenuKeys, InitSkin, setSkinProperties, SelectSkin, skinFactor
 from .SerienRecorderHelpers import encrypt, STBHelpers, isDreamOS, SRVERSION, SRDBVERSION, SRAPIVERSION
 from .SerienRecorder import setDataBaseFilePath, getDataBaseFilePath
 
@@ -190,7 +190,11 @@ def ReadConfigFile():
 	config.plugins.serienRec.createPlaceholderCover = ConfigYesNo(default=True)
 	config.plugins.serienRec.refreshPlaceholderCover = ConfigYesNo(default=False)
 	config.plugins.serienRec.copyCoverToFolder = ConfigSelection(choices=[("0", "Nein"), ("1", "folder.jpg"), ("2", "series.jpg")], default="1")
-	config.plugins.serienRec.listFontsize = ConfigSelectionNumber(-5, 35, 1, default=0)
+	# Die Zeilenhoehe der Listen waechst mit der Aufloesung, die Schriftgroesse im Code
+	# nicht. Der Startwert der Korrektur bringt deshalb auf WQHD 16 und auf UHD 32
+	# Punkte mehr Schrift, auf HD bleibt alles wie bisher.
+	listFontsizeDefault = int(16 * (skinFactor - 1))
+	config.plugins.serienRec.listFontsize = ConfigSelectionNumber(-5, 35, 1, default=listFontsizeDefault)
 	config.plugins.serienRec.markerColumnWidth = ConfigSelectionNumber(-200, 200, 10, default=0)
 	config.plugins.serienRec.markerNameInset = ConfigSelectionNumber(0, 80, 1, default=40)
 	config.plugins.serienRec.showDeactivatedBoxIDs = ConfigYesNo(default=False)
