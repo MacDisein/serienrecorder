@@ -24,10 +24,14 @@ def CheckChoices(choices, default):
 	return choices[0][0]
 
 def getSRSkins():
-	knownSkins = ("Skin1 FHD", "Skin2", "Skin2 FHD", "AtileHD", "StyleFHD", "Black Box")
+	knownSkins = ("Skin1 FHD", "Skin2", "Skin2 FHD", "AtileHD", "StyleFHD", "Black Box",
+	              "Skin1 WQHD", "Skin2 WQHD", "StyleWQHD")
 	skins = [("Skinpart", "Skinpart"), ("", "SerienRecorder 1"), ("Skin1 FHD", "SerienRecorder 1 FHD"),
+	         ("Skin1 WQHD", "SerienRecorder 1 WQHD"),
 	         ("Skin2", "SerienRecorder 2"), ("Skin2 FHD", "SerienRecorder 2 FHD"),
-	         ("AtileHD", "AtileHD"), ("StyleFHD", "StyleFHD"), ("Black Box", "Black Box")]
+	         ("Skin2 WQHD", "SerienRecorder 2 WQHD"),
+	         ("AtileHD", "AtileHD"), ("StyleFHD", "StyleFHD"), ("StyleWQHD", "StyleWQHD"),
+	         ("Black Box", "Black Box")]
 	skinsPath = "%s/skins" % os.path.dirname(__file__)
 	try:
 		# Only the directories directly below 'skins' are additional skins,
@@ -40,8 +44,11 @@ def getSRSkins():
 	from enigma import getDesktop
 	DESKTOP_WIDTH = getDesktop(0).size().width()
 	if DESKTOP_WIDTH <= 1280:
-		# Remove FHD skins because of box skin is HD only
-		skins = [x for x in skins if "FHD" not in x[0]]
+		# Remove FHD and WQHD skins because of box skin is HD only
+		skins = [x for x in skins if "FHD" not in x[0] and "WQHD" not in x[0]]
+	elif DESKTOP_WIDTH < 2560:
+		# Remove WQHD skins because the box skin is not WQHD
+		skins = [x for x in skins if "WQHD" not in x[0]]
 	return skins
 
 def ReadConfigFile():
@@ -1053,9 +1060,9 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		addSection("BENUTZEROBERFLÄCHE")
 		self.list.append(getConfigListEntry("SerienRecorder Skin:", config.plugins.serienRec.SkinType))
 
-		if config.plugins.serienRec.SkinType.value not in ("", "Skin1 FHD", "Skin2 FHD", "Skin2", "AtileHD", "StyleFHD", "Black Box"):
+		if config.plugins.serienRec.SkinType.value not in ("", "Skin1 FHD", "Skin1 WQHD", "Skin2 FHD", "Skin2 WQHD", "Skin2", "AtileHD", "StyleFHD", "StyleWQHD", "Black Box"):
 			self.list.append(getConfigListEntry("    Werden bei diesem Skin immer ALLE Tasten angezeigt:", config.plugins.serienRec.showAllButtons))
-		elif config.plugins.serienRec.SkinType.value in ("", "Skin1 FHD", "AtileHD"):
+		elif config.plugins.serienRec.SkinType.value in ("", "Skin1 FHD", "Skin1 WQHD", "AtileHD"):
 			config.plugins.serienRec.showAllButtons.value = False
 		else:
 			config.plugins.serienRec.showAllButtons.value = True

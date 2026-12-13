@@ -1,0 +1,70 @@
+<screen name="SerienRecorder3.0" position="center,center" size="2560,1440" title="Serien Recorder">
+    <ePixmap position="-20,0" size="2560,1440" zPosition="-11" transparent="0" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/bg.png" />
+    <widget name="title" font="Regular; 45" position="27,93" size="1632,53" valign="center" halign="center" transparent="1" />
+    <widget name="headline" font="Regular; 40" position="27,153" size="1632,53" valign="center" halign="center" transparent="1" />
+    <widget name="version" position="27,9" size="813,80" foregroundColor="#1e90ff" transparent="1" font="Regular; 53" valign="center" halign="right" />
+    <widget source="global.CurrentTime" render="Label" position="844,9" size="807,80" font="Regular; 43" valign="center" halign="right" backgroundColor="#000000" transparent="1" foregroundColor="#1e90ff">
+      <convert type="ClockToText">Format:%A, %d.%m.%Y  %H:%M</convert>
+    </widget>
+    <eLabel position="1885,19" zPosition="3" size="660,373" backgroundColor="transparent" />
+    <widget name="video" position="1888,20" size="653,367" zPosition="-8" />
+    <widget name="config" position="27,273" size="1813,1040" foregroundColorSelected="#ffffff" backgroundColor="#00000000" backgroundColorSelected="#204176b6" scrollbarMode="showOnDemand" enableWrapAround="1" transparent="1"  />
+    <widget name="menu_list" position="27,273" size="1813,1040" foregroundColor="yellow" foregroundColorSelected="yellow" backgroundColorSelected="#204176b6" scrollbarMode="showOnDemand" enableWrapAround="1" transparent="1" />
+    <widget name="log" position="27,273" size="1813,1040" foregroundColorSelected="#ffffff" backgroundColor="#00000000" backgroundColorSelected="#204176b6" scrollbarMode="showOnDemand" enableWrapAround="1" transparent="1" />
+    <widget name="popup_bg" position="25,279" size="1851,933" backgroundColor="#000000" transparent="1" zPosition="5" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/popup_bg.png" />
+    <widget name="popup_list" position="107,307" size="1600,880" foregroundColorSelected="#ffffff" backgroundColor="#181d20" backgroundColorSelected="#204176b6" zPosition="12" scrollbarMode="showOnDemand" transparent="0" />
+    <widget name="popup_list2" position="160,307" size="1600,880" foregroundColorSelected="#ffffff" backgroundColor="#00181d20" backgroundColorSelected="#204176b6" zPosition="11" scrollbarMode="showAlways" scrollbarWidth="11" scrollbarSliderBorderWidth="3" scrollbarKeepGapColor="1" scrollbarGap="3" scrollbarSliderForegroundColor="#1e90ff" scrollbarBackgroundPicture="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/scrollbar.png" transparent="0" selectionPixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/sel_small.png" />
+    <widget name="cover" position="1659,4" size="221,245" transparent="0" alphatest="blend" zPosition="0" />
+    <widget name="Web_Channel" position="113,207" size="240,40" zPosition="10" font="Regular; 27" transparent="1" />
+    <widget name="STB_Channel" position="713,207" size="240,40" zPosition="10" font="Regular; 27" transparent="1" />
+    <widget name="alt_STB_Channel" position="1413,207" size="240,40" zPosition="10" font="Regular; 27" transparent="1" />
+    <widget name="separator" position="27,253" size="1813,3" backgroundColor="#00aaaaaa" zPosition="6" />
+    <widget name="list" position="27,273" size="1813,1040" backgroundColor="#000000" backgroundColorSelected="#204176b6" scrollbarMode="showOnDemand" transparent="0" zPosition="5" />
+    <widget name="config_information" position="1947,800" size="600,520" zPosition="3" backgroundColor="#000000" font="Regular; 27" />
+    <widget name="config_information_text" position="1947,800" size="600,520" zPosition="5" font="Regular; 27" halign="left" transparent="1" />
+    <!--widget source="config_information_text" position="1231,137" size="405,419" zPosition="5" font="Regular; 24" halign="left" transparent="1" render="RunningText" options="movetype=running,startpoint=0,direction=top,steptime=90,repeat=20,startdelay=10000,wrap" /-->
+    <widget name="info" position="27,273" size="1813,1040" font="Regular; 40" transparent="1" zPosition="1" />
+    <widget name="path" position="27,93" size="1628,80" font="Regular; 27" valign="center" halign="left" transparent="1" />
+    <!-- Colour Buttons -->
+    <eLabel position="27,1413" size="533,13" zPosition="-10" transparent="0" backgroundColor="#20b81c46" />
+    <eLabel position="667,1413" size="533,13" zPosition="-10" transparent="0" backgroundColor="#20009f3c" />
+    <eLabel position="1307,1413" size="533,13" zPosition="-10" transparent="0" backgroundColor="#209ca81b" />
+    <eLabel position="1947,1413" size="533,13" zPosition="-10" transparent="0" backgroundColor="#202673ec" />
+    <widget name="text_red" position="27,1347" size="533,56" zPosition="1" font="Regular; 40" halign="center" transparent="1" />
+    <widget name="text_green" position="627,1347" size="627,56" zPosition="1" font="Regular; 40" halign="center" transparent="1" />
+    <widget name="text_yellow" position="1307,1347" size="533,56" zPosition="1" font="Regular; 40" halign="center" transparent="1" />
+    <widget name="text_blue" position="1947,1347" size="533,56" zPosition="1" font="Regular; 40" halign="center" transparent="1" />
+    <!-- Buttons -->
+    <widget name="bt_ok" position="1947,480" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_ok.png" alphatest="on" />
+    <widget name="bt_exit" position="1947,527" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_exit.png" alphatest="on" />
+    <widget name="bt_text" position="1947,580" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_text.png" alphatest="on" />
+    <widget name="bt_epg" position="1947,633" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_epg.png" alphatest="on" />
+    <widget name="bt_info" position="1947,680" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_help.png" alphatest="on" />
+    <widget name="bt_menu" position="1947,733" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_menu.png" alphatest="on" />
+    <widget name="bt_0" position="1947,787" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_0.png" alphatest="on" />
+    <widget name="bt_1" position="1947,840" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_1.png" alphatest="on" />
+    <widget name="bt_2" position="1947,893" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_2.png" alphatest="on" />
+    <widget name="bt_3" position="1947,947" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_3.png" alphatest="on" />
+    <widget name="bt_4" position="1947,1000" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_4.png" alphatest="on" />
+    <widget name="bt_5" position="1947,1053" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_5.png" alphatest="on" />
+    <widget name="bt_6" position="1947,1107" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_6.png" alphatest="on" />
+    <widget name="bt_7" position="1947,1160" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_7.png" alphatest="on" />
+    <widget name="bt_8" position="1947,1213" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_8.png" alphatest="on" />
+    <widget name="bt_9" position="1947,1267" size="48,48" zPosition="1" pixmap="/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/skins/Skin2 WQHD/images/key_9.png" alphatest="on" />
+    <widget name="text_ok" position="2013,480" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_exit" position="2013,533" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_text" position="2013,587" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_epg" position="2013,633" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_info" position="2013,680" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_menu" position="2013,733" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_0" position="2013,787" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_1" position="2013,840" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_2" position="2013,893" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_3" position="2013,947" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_4" position="2013,1000" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_5" position="2013,1053" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_6" position="2013,1107" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_7" position="2013,1160" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_8" position="2013,1213" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+    <widget name="text_9" position="2013,1267" size="533,48" zPosition="1" font="Regular; 43" halign="left" transparent="1" />
+  </screen>

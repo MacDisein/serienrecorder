@@ -68,10 +68,12 @@ default_skin = skin
 skinFactor = 1
 num_bt_text = ()
 
-# Check if is Full HD / UHD
+# Check if is Full HD / WQHD / UHD
 DESKTOP_WIDTH = getDesktop(0).size().width()
-if DESKTOP_WIDTH > 1920:
+if DESKTOP_WIDTH >= 3840:
 	skinFactor = 3.0
+elif DESKTOP_WIDTH > 1920:
+	skinFactor = 2.0
 elif DESKTOP_WIDTH > 1280:
 	skinFactor = 1.5
 else:
@@ -87,11 +89,19 @@ def SelectSkin():
 	global skin
 	skin = default_skin
 
-	if "FHD" in config.plugins.serienRec.SkinType.value and DESKTOP_WIDTH < 1920:
-		config.plugins.serienRec.SkinType.value = ""
+	skinType = config.plugins.serienRec.SkinType.value
+	if "FHD" in skinType and DESKTOP_WIDTH < 1920:
+		skinType = ""
+	elif "WQHD" in skinType and DESKTOP_WIDTH < 2560:
+		skinType = ""
+	if skinType != config.plugins.serienRec.SkinType.value:
+		config.plugins.serienRec.SkinType.value = skinType
 		config.save()
 
-	if config.plugins.serienRec.SkinType.value == "Skinpart":
+	# A WQHD skin is used like the FHD skin of the same name
+	skinBehaviour = skinType.replace("WQHD", "FHD")
+
+	if skinType == "Skinpart":
 		try:
 			from skin import lookupScreen
 			x, path = lookupScreen("SerienRecorder", 0)
@@ -100,16 +110,16 @@ def SelectSkin():
 		except:
 			pass
 
-	elif config.plugins.serienRec.SkinType.value in ("", "Skin2", "AtileHD", "StyleFHD", "Black Box"):
-		skin = "%s/skins/%s/SR_Skin.xml" % (serienRecMainPath, config.plugins.serienRec.SkinType.value)
+	elif skinBehaviour in ("", "Skin2", "AtileHD", "StyleFHD", "Black Box"):
+		skin = "%s/skins/%s/SR_Skin.xml" % (serienRecMainPath, skinType)
 		skin = skin.replace("//", "/")
-		if config.plugins.serienRec.SkinType.value in ("Skin2", "StyleFHD", "Black Box"):
+		if skinBehaviour in ("Skin2", "StyleFHD", "Black Box"):
 			config.plugins.serienRec.showAllButtons.value = True
-		if config.plugins.serienRec.SkinType.value in ("Skin2", "AtileHD", "Black Box"):
+		if skinBehaviour in ("Skin2", "AtileHD", "Black Box"):
 			buttonText_na = ""
 	else:
-		if fileExists("%s/skins/%s/SR_Skin.xml" % (serienRecMainPath, config.plugins.serienRec.SkinType.value)):
-			skin = "%s/skins/%s/SR_Skin.xml" % (serienRecMainPath, config.plugins.serienRec.SkinType.value)
+		if fileExists("%s/skins/%s/SR_Skin.xml" % (serienRecMainPath, skinType)):
+			skin = "%s/skins/%s/SR_Skin.xml" % (serienRecMainPath, skinType)
 			buttonText_na = ""
 
 
