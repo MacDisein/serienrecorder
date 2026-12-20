@@ -26,12 +26,16 @@ class ShowSplashScreen(Screen):
 	copyrightHeight = 30
 	copyrightFontSize = 14
 	if DESKTOP_WIDTH > 1280:
-		factor = 1.5
+		if DESKTOP_WIDTH > 1920:
+			factor = 2.0
+			imagePath = "/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/images/splashscreen_x20.png"
+		else:
+			factor = 1.5
+			imagePath = "/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/images/splashscreen_x15.png"
 		screenWidth *= factor
 		screenHeight *= factor
 		imageWidth *= factor
 		imageHeigt *= factor
-		imagePath = "/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/images/splashscreen_x15.png"
 		versionPosX *= factor
 		versionPosY *= factor
 		versionHeight *= factor
