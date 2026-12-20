@@ -205,9 +205,12 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		return
 
 	def getCurrentSelection(self):
-		serien_name = self['menu_list'].getCurrent()[0][1]
-		serien_wlid = self['menu_list'].getCurrent()[0][2]
-		serien_fsid = self['menu_list'].getCurrent()[0][13]
+		current = self['menu_list'].getCurrent()
+		if current is None:
+			return None, None, None
+		serien_name = current[0][1]
+		serien_wlid = current[0][2]
+		serien_fsid = current[0][13]
 		return serien_name, serien_wlid, serien_fsid
 
 	def checkLastMarkerUpdate(self):
@@ -234,7 +237,7 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			self.database.setMarkerLastUpdate()
 
 	def changeTVDBID(self):
-		if self.loading:
+		if self.loading or self['menu_list'].getCurrent() is None:
 			return
 
 		from .SerienRecorderScreenHelpers import EditTVDBID
@@ -444,6 +447,9 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 		self.chooseMenuList_popup.setList(list(map(self.buildList2, liste)))
 
 	def keyOK(self):
+		if self['menu_list'].getCurrent() is None:
+			print("[SerienRecorder] Serien-Marker Tabelle leer.")
+			return
 		if self.modus in ("popup_list", "popup_list2") and self['popup_list'].getCurrent() is None:
 			return
 
@@ -614,13 +620,18 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def callSaveMsg(self, answer):
 		if answer:
+			current = self['menu_list'].getCurrent()
+			if current is None:
+				return
 			(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
-			serien_info = self['menu_list'].getCurrent()[0][12]
+			serien_info = current[0][12]
 			self.session.openWithCallback(self.callDelMsg, MessageBox, "Die Timer Einträge für '%s (%s)' auch aus der Datenbank löschen?" % (serien_name, serien_info), MessageBox.TYPE_YESNO, default = False)
 		else:
 			return
 
 	def callDelMsg(self, deleteTimerAnswer):
+		if self['menu_list'].getCurrent() is None:
+			return
 		(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
 
 		
@@ -628,8 +639,11 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def callCleanupTimer(self, answer):
 		if answer:
+			current = self['menu_list'].getCurrent()
+			if current is None:
+				return
 			(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
-			serien_info = self['menu_list'].getCurrent()[0][12]
+			serien_info = current[0][12]
 			(ID, allSeasonsFrom, fromEpisode, timerForSpecials) = self.database.getMarkerSeasonSettings(serien_fsid)
 			seasonList = self.database.getAllowedSeasons(ID, allSeasonsFrom)
 			print("[SerienRecorder] callCleanupTimer [%s] [%s] [%s] [%s] [%s]" % (str(ID), str(allSeasonsFrom), str(fromEpisode), str(timerForSpecials), str(seasonList)))
@@ -637,7 +651,10 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			self.session.open(MessageBox, "Es wurden %d Timer Einträge für '%s (%s)' aus der Datenbank gelöscht." % (numberOfRemovedTimers, serien_name, serien_info), MessageBox.TYPE_INFO, timeout=10)
 
 	def removeSerienMarker(self, serien_fsid, serien_name, answer):
-		serien_info = self['menu_list'].getCurrent()[0][12]
+		current = self['menu_list'].getCurrent()
+		if current is None:
+			return
+		serien_info = current[0][12]
 		serienRecMarker.doRemoveSerienMarker(serien_fsid, serien_name, serien_info, answer)
 		self.changesMade = True
 		self['title'].instance.setForegroundColor(parseColor("red"))
@@ -781,7 +798,11 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 			self.session.openWithCallback(self.readSerienMarker, serienRecSearchResultScreen, serien_name)
 
 	def setMenuKeyText(self):
-		active = self['menu_list'].getCurrent()[0][11]
+		current = self['menu_list'].getCurrent()
+		if current is None:
+			self['text_red'].setText("Ein/Löschen")
+			return
+		active = current[0][11]
 		if active:
 			self['text_red'].setText("Aus/Löschen")
 		else:
@@ -821,6 +842,8 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def keyPrevBouquet(self):
 		if self.modus == "menu_list":
+			if self['menu_list'].getCurrent() is None:
+				return
 			(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
 			nextFSID = self.database.getNextMarker(serien_name[0].lower())
 			idx = self.getMarkerIndex(nextFSID)
@@ -831,6 +854,8 @@ class serienRecMarker(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def keyNextBouquet(self):
 		if self.modus == "menu_list":
+			if self['menu_list'].getCurrent() is None:
+				return
 			(serien_name, serien_wlid, serien_fsid) = self.getCurrentSelection()
 			previousFSID = self.database.getPreviousMarker(serien_name[0].lower())
 			idx = self.getMarkerIndex(previousFSID)

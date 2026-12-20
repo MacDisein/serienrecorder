@@ -276,8 +276,11 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 	def callDeleteSelectedTimer(self, answer):
 		if answer:
+			current = self['menu_list'].getCurrent()
+			if current is None:
+				return
 			(serien_name, staffel, episode, serien_title, serien_time, serviceRef, serien_channel,
-			 completed, serien_eit, activeTimer, serien_fsid, row_id) = self['menu_list'].getCurrent()[0]
+			 completed, serien_eit, activeTimer, serien_fsid, row_id) = current[0]
 			self.removeTimer(self.database, serien_name, serien_fsid, staffel, episode, serien_title, serien_time, serien_channel, serien_eit, row_id)
 			self.changesMade = True
 			self.readTimer(False)

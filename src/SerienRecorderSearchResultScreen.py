@@ -117,11 +117,14 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		updateMenuKeys(self)
 
 	def getCurrentSelection(self):
-		serien_name = self['menu_list'].getCurrent()[0][0]
-		serien_info = self['menu_list'].getCurrent()[0][1]
-		serien_alias = self['menu_list'].getCurrent()[0][2]
-		serien_wlid = self['menu_list'].getCurrent()[0][3]
-		serien_fsid = self['menu_list'].getCurrent()[0][4]
+		current = self['menu_list'].getCurrent()
+		if current is None:
+			return None, None, None, None, None
+		serien_name = current[0][0]
+		serien_info = current[0][1]
+		serien_alias = current[0][2]
+		serien_wlid = current[0][3]
+		serien_fsid = current[0][4]
 		return serien_name, serien_info, serien_alias, serien_wlid, serien_fsid
 
 	def changeTVDBID(self):

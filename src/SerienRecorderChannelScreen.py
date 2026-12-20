@@ -438,7 +438,7 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 				self['popup_list2'].hide()
 				self['popup_bg'].hide()
 
-				if self['list'].getCurrent() is None or self['popup_list'].getCurrent() is None:
+				if self['list'].getCurrent() is None or self['popup_list'].getCurrent() is None or self['popup_list2'].getCurrent() is None:
 					return
 
 				chlistSender = self['list'].getCurrent()[0][0]
