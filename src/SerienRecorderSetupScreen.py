@@ -51,6 +51,12 @@ def getSRSkins():
 		skins = [x for x in skins if "WQHD" not in x[0]]
 	return skins
 
+def getListFontsizeDefault():
+	# Die Zeilenhoehe der Listen waechst mit der Aufloesung, die Schriftgroesse im Code
+	# nicht. Der Startwert der Korrektur bringt deshalb auf WQHD 16 und auf UHD 32
+	# Punkte mehr Schrift, auf HD bleibt alles wie bisher.
+	return int(16 * (skinFactor - 1))
+
 def ReadConfigFile():
 	try:
 		default_before = int(config.recording.margin_before.value)
@@ -190,10 +196,7 @@ def ReadConfigFile():
 	config.plugins.serienRec.createPlaceholderCover = ConfigYesNo(default=True)
 	config.plugins.serienRec.refreshPlaceholderCover = ConfigYesNo(default=False)
 	config.plugins.serienRec.copyCoverToFolder = ConfigSelection(choices=[("0", "Nein"), ("1", "folder.jpg"), ("2", "series.jpg")], default="1")
-	# Die Zeilenhoehe der Listen waechst mit der Aufloesung, die Schriftgroesse im Code
-	# nicht. Der Startwert der Korrektur bringt deshalb auf WQHD 16 und auf UHD 32
-	# Punkte mehr Schrift, auf HD bleibt alles wie bisher.
-	listFontsizeDefault = int(16 * (skinFactor - 1))
+	listFontsizeDefault = getListFontsizeDefault()
 	config.plugins.serienRec.listFontsize = ConfigSelectionNumber(-5, 35, 1, default=listFontsizeDefault)
 	config.plugins.serienRec.markerColumnWidth = ConfigSelectionNumber(-200, 200, 10, default=0)
 	config.plugins.serienRec.markerNameInset = ConfigSelectionNumber(0, 80, 1, default=40)
@@ -1539,6 +1542,10 @@ class serienRecSetup(serienRecBaseScreen, Screen, ConfigListScreen, HelpableScre
 		self["config_information_text"].setText(text)
 
 	def save(self):
+		if self.SkinType != config.plugins.serienRec.SkinType.value:
+			# Beim Skinwechsel gilt wieder der Startwert der Aufloesung
+			config.plugins.serienRec.listFontsize.value = getListFontsizeDefault()
+
 		saveSettings()
 
 		if config.plugins.serienRec.tvplaner_full_check.value and (self.tvplaner_full_check != config.plugins.serienRec.tvplaner_full_check.value or self.checkfordays != config.plugins.serienRec.checkfordays.value):
