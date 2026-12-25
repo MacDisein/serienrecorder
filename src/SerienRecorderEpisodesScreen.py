@@ -188,8 +188,8 @@ class serienRecEpisodes(serienRecBaseScreen, Screen, HelpableScreen):
 				self.resultsEpisodes(episodes)
 				self['title'].setText("%s Episoden für ' %s ' gefunden." % (self.numberOfEpisodes, self.serien_name))
 
-			def onDownloadEpisodesFailed():
-				print("[SerienRecorder]: Abfrage beim SerienServer doGetEpisodes() fehlgeschlagen")
+			def onDownloadEpisodesFailed(error=None):
+				print("[SerienRecorder]: Abfrage beim SerienServer doGetEpisodes() fehlgeschlagen: %s" % str(error))
 				self['title'].setText("Fehler beim Abrufen der Episodenliste")
 				self.loading = False
 
@@ -569,7 +569,8 @@ class serienRecShowEpisodeInfo(serienRecBaseScreen, Screen, HelpableScreen):
 		def onDownloadEpisodeInfoSuccessful(result):
 			self['info'].setText(result)
 
-		def onDownloadEpisodeInfoFailed():
+		def onDownloadEpisodeInfoFailed(error=None):
+			print("[SerienRecorder] getEpisodeInfo() failed: %s" % str(error))
 			self['info'].setText("Es ist ein Fehler beim Abrufen der Episoden-Informationen aufgetreten!")
 
 		import twisted.python.runtime

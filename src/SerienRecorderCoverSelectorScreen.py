@@ -13,7 +13,7 @@ from twisted.internet import defer
 
 from Tools.Directories import fileExists
 
-from .SerienRecorderHelpers import PicLoader
+from .SerienRecorderHelpers import PicLoader, downloadFile
 
 import os, shutil
 
@@ -77,14 +77,11 @@ class CoverSelectorScreen(Screen):
 			self['footer'].setText("Keine Cover gefunden!")
 
 	def download(self, cover):
-		from twisted.web import client
-		from .SerienRecorderHelpers import toBinary
-
 		path = self._tempDir + str(cover['id']) + '.jpg'
 		print("[SerienRecorder] Temp cover path = " + path)
 		if not fileExists(path):
 			print("[SerienRecorder] Downloading cover %s => %s" % (cover['url'], path))
-			return client.downloadPage(toBinary(cover['url']), path)
+			return downloadFile(cover['url'], path)
 		else:
 			return True
 

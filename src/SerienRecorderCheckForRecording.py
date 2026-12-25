@@ -25,7 +25,6 @@ else:
 #autoCheckFinished = False
 refreshTimer = None
 refreshTimerConnection = None
-transmissionFailed = False
 
 ########################################################################################################################
 
@@ -38,10 +37,17 @@ class downloadTransmissionsThread(threading.Thread):
 		self.server = server
 
 	def run(self):
-		while not self.jobQueue.empty():
-			data = self.jobQueue.get()
-			self.download(data)
-			self.jobQueue.task_done()
+		while True:
+			try:
+				# Never wait here - another thread could have fetched the last job in the meantime
+				data = self.jobQueue.get_nowait()
+			except Queue.Empty:
+				return
+			try:
+				self.download(data)
+			finally:
+				# Without task_done() jobQueue.join() would never return
+				self.jobQueue.task_done()
 
 	def download(self, data):
 		(seriesID, fsID, timeSpan, markerChannels, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, limitedChannels) = data
@@ -62,21 +68,33 @@ class processEMailDataThread(threading.Thread):
 		self.emailData = emailData
 
 	def run(self):
-		while not self.jobQueue.empty():
-			data = self.jobQueue.get()
-			self.process(data)
-			self.jobQueue.task_done()
+		while True:
+			try:
+				# Never wait here - another thread could have fetched the last job in the meantime
+				data = self.jobQueue.get_nowait()
+			except Queue.Empty:
+				return
+			try:
+				self.process(data)
+			finally:
+				# Without task_done() jobQueue.join() would never return
+				self.jobQueue.task_done()
 
 	def process(self, data):
 		(markerChannels, seriesID, fsID, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, markerType, limitedChannels) = data
-		transmissions = []
-		for key in list(self.emailData.keys()):
-			if self.emailData[key][0][0] == seriesTitle:
-				fsID = key
-				break
-		for transmission in self.emailData[fsID]:
-			if transmission[1] in markerChannels:
-				transmissions.append(transmission[0:-1])
+		try:
+			transmissions = []
+			for key in list(self.emailData.keys()):
+				if self.emailData[key][0][0] == seriesTitle:
+					fsID = key
+					break
+			for transmission in self.emailData[fsID]:
+				if transmission[1] in markerChannels:
+					transmissions.append(transmission[0:-1])
+		except Exception as e:
+			print("[SerienRecorder] TV-Planer: Processing of ' %s ' failed: [%s]" % (toStr(seriesTitle), str(e)))
+			# None is logged as an error by processTransmission()
+			transmissions = None
 
 		self.resultQueue.put((transmissions, seriesID, fsID, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, markerType, limitedChannels))
 
@@ -117,6 +135,8 @@ class serienRecCheckForRecording:
 		self.daypage = 0
 		self.tempDB = None
 		self.autoCheckFinished = False
+		self.transmissionFailed = False
+		self.fullCheckTime = None
 
 	def initialize(self, session, manuell, tvplaner_manuell=False):
 		self.session = session
@@ -418,6 +438,10 @@ class serienRecCheckForRecording:
 	def startCheckTransmissions(self):
 		print("[SerienRecorder] Start check transmissions")
 
+		self.transmissionFailed = False
+		# Set if this run is a full check, it is saved at the end of the run
+		self.fullCheckTime = None
+
 		self.database = SRDatabase(serienRecDataBaseFilePath)
 		self.tempDB = SRTempDatabase()
 		self.tempDB.initialize()
@@ -471,7 +495,7 @@ class serienRecCheckForRecording:
 		print("[SerienRecorder] lastFullCheckTime %s" % time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(config.plugins.serienRec.tvplaner_last_full_check.value))))
 		if self.emailData is None:
 			self.markers = self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value)
-			self.setLastFullCheckTime(int(time.time()))
+			self.fullCheckTime = int(time.time())
 			if config.plugins.serienRec.tvplaner.value and (not self.manuell and self.tvplaner_manuell):
 				if config.plugins.serienRec.showMessageOnTVPlanerError.value:
 					timeout = config.plugins.serienRec.showMessageTimeout.value
@@ -486,7 +510,7 @@ class serienRecCheckForRecording:
 				fullCheck = "- voller Suchlauf"
 		elif config.plugins.serienRec.tvplaner_full_check.value and (int(config.plugins.serienRec.tvplaner_last_full_check.value) + (int(config.plugins.serienRec.checkfordays.value) - 1) * 86400) < int(time.time()):
 			self.markers = self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value)
-			self.setLastFullCheckTime(int(time.time()))
+			self.fullCheckTime = int(time.time())
 			fullCheck = "- Zeit abgelaufen - voller Suchlauf"
 		else:
 			self.markers = self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value, list(self.emailData.keys()))
@@ -505,8 +529,6 @@ class serienRecCheckForRecording:
 					# Skip serien server processing
 					SRLogger.writeLog("\nGemäß den globalen Einstellungen werden Timer nur aus den Terminen der TV-Planer E-Mail angelegt.\n", True)
 
-				global transmissionFailed
-				transmissionFailed = False
 				self.tempDB.cleanUp()
 				if not (config.plugins.serienRec.tvplaner.value and config.plugins.serienRec.tvplaner_skipSerienServer.value):
 					SRLogger.writeLog("\n---------' Verarbeite Daten vom Server %s '---------\n" % fullCheck, True)
@@ -580,7 +602,9 @@ class serienRecCheckForRecording:
 				number_of_server_transmissions = 0
 				number_of_server_series = 0
 				while not resultQueue.empty():
-					(transmissionFailed, transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, excludedWeekdays, limitedChannels) = resultQueue.get()
+					(isTransmissionFailed, transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, excludedWeekdays, limitedChannels) = resultQueue.get()
+					if isTransmissionFailed:
+						self.transmissionFailed = True
 					self.processTransmission(transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, limitedChannels, 0, excludedWeekdays, 0)
 					if transmissions:
 						number_of_server_transmissions += len(transmissions)
@@ -756,10 +780,12 @@ class serienRecCheckForRecording:
 			except:
 				SRLogger.writeLog("' TV-Planer FilmMarker löschen fehlgeschlagen '", True)
 				print("[SerienRecorder] ' TV-Planer FilmMarker löschen fehlgeschlagen '")
-			global transmissionFailed
-			if transmissionFailed:
-				# always do fullcheck after transmission error
-				self.setLastFullCheckTime(int(0))
+
+		if self.transmissionFailed:
+			# always do fullcheck after transmission error
+			self.setLastFullCheckTime(int(0))
+		elif self.fullCheckTime is not None:
+			self.setLastFullCheckTime(self.fullCheckTime)
 
 		if config.plugins.serienRec.AutoBackup.value == "after":
 			if config.plugins.serienRec.createCompressedBackup.value:

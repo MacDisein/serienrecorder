@@ -201,10 +201,14 @@ class serienRecTimerListScreen(serienRecBaseScreen, Screen, HelpableScreen):
 
 			self.getCover()
 
+		def onLoadTimerFailed(error=None):
+			print("[SerienRecorder] Laden der Timer-Liste fehlgeschlagen: %s" % str(error))
+			self['title'].setText("Fehler beim Laden der Timer-Liste")
+
 		import twisted.python.runtime
 		if twisted.python.runtime.platform.supportsThreads():
 			from twisted.internet.threads import deferToThread
-			deferToThread(loadTimer).addCallback(onLoadTimerSuccessful)
+			deferToThread(loadTimer).addCallback(onLoadTimerSuccessful).addErrback(onLoadTimerFailed)
 		else:
 			timers = loadTimer()
 			onLoadTimerSuccessful(timers)

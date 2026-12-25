@@ -14,7 +14,7 @@ from twisted.internet import defer
 
 from Tools.Directories import fileExists
 
-from .SerienRecorderHelpers import PicLoader, toStr
+from .SerienRecorderHelpers import PicLoader, toStr, downloadFile
 
 import os
 
@@ -124,14 +124,11 @@ class TVDBSelectorScreen(Screen):
 		return self._tempDir + str(searchResult['tvdb_id']) + '.jpg'
 
 	def download(self, searchResult):
-		from twisted.web import client
-		from .SerienRecorderHelpers import toBinary
-
 		path = self.getCoverPath(searchResult)
 		print("[SerienRecorder] Temp cover path = " + path)
 		if not fileExists(path):
 			print("[SerienRecorder] Downloading cover %s => %s" % (searchResult['thumbnail'], path))
-			return client.downloadPage(toBinary(searchResult['thumbnail']), path)
+			return downloadFile(searchResult['thumbnail'], path)
 		else:
 			return True
 

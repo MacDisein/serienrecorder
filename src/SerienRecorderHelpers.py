@@ -11,7 +11,7 @@ from Screens.ChannelSelection import service_types_tv
 
 from Tools.Directories import pathExists, fileExists, SCOPE_SKIN, resolveFilename
 
-import datetime, os, re, sys, time, shutil
+import datetime, itertools, os, re, sys, time, shutil
 
 # ----------------------------------------------------------------------------------------------------------------------
 #
@@ -48,6 +48,56 @@ def toStr(s):
 	elif PY3 and isinstance(s, bytes):
 		return s.decode("utf-8")
 	return s
+
+# Used to build unique names for temporary download files
+downloadCounter = itertools.count(1)
+
+def downloadWithRequests(url, path):
+	"""Blocking download - must not be called from the main thread."""
+	import requests
+
+	response = requests.get(toStr(url), stream=True, timeout=(10, 30))
+	try:
+		response.raise_for_status()
+		with open(path, 'wb') as f:
+			for chunk in response.iter_content(64 * 1024):
+				f.write(chunk)
+
+		# Older versions of requests don't report an incomplete download
+		expectedSize = response.headers.get('Content-Length')
+		if expectedSize and not response.headers.get('Content-Encoding') and os.path.getsize(path) != int(expectedSize):
+			raise IOError("Incomplete download of %s" % toStr(url))
+	finally:
+		response.close()
+
+def downloadFile(url, path, tempPath=None):
+	"""
+	Downloads a file without blocking the main thread and returns a Deferred.
+
+	twisted.web.client.downloadPage was removed in Twisted 22.1, therefore requests is
+	used if it isn't available. The data is written to a temporary file, so that
+	an incomplete file never exists at the target path.
+	"""
+	if tempPath is None:
+		tempPath = "%s.%d.part" % (path, next(downloadCounter))
+
+	def onDownloadFinished(result):
+		os.rename(tempPath, path)
+
+	def onDownloadFailed(failure):
+		if os.path.exists(tempPath):
+			os.remove(tempPath)
+		return failure
+
+	try:
+		from twisted.web.client import downloadPage
+	except ImportError:
+		from twisted.internet.threads import deferToThread
+		download = deferToThread(downloadWithRequests, url, tempPath)
+	else:
+		download = downloadPage(toBinary(url), tempPath)
+
+	return download.addCallback(onDownloadFinished).addErrback(onDownloadFailed)
 
 def findZeroBitsOffsets(n):
 	maxBitLength = 16

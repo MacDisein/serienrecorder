@@ -15,9 +15,8 @@ from Components.ProgressBar import ProgressBar
 
 from enigma import eListboxPythonMultiContent, gFont, getDesktop, eTimer, eConsoleAppContainer, RT_HALIGN_LEFT, RT_VALIGN_CENTER
 from skin import parseColor
-from twisted.web.client import getPage, downloadPage
 
-from .SerienRecorderHelpers import isDreamOS, toStr, toBinary, PY2, SRAPIVERSION
+from .SerienRecorderHelpers import isDreamOS, toStr, downloadFile, PY2, SRAPIVERSION
 from .SerienRecorderScreenHelpers import skinFactor
 
 import Screens.Standby
@@ -228,6 +227,7 @@ class checkGitHubUpdateScreen(Screen):
 		self.downloadURL = downloadURL
 		self.downloadFileSize = downloadFileSize
 		self.filePath = None
+		self.tempFilePath = None
 		self.console = eConsoleAppContainer()
 		self.progressTimer = eTimer()
 		self.cmdList = []
@@ -332,6 +332,7 @@ class checkGitHubUpdateScreen(Screen):
 			return
 		else:
 			self.filePath = "/tmp/%s" % self.downloadURL.split('/')[-1]
+			self.tempFilePath = self.filePath + ".part"
 			self['status'].setText("Download wurde gestartet, bitte warten...")
 			self.progress = 0
 			self.inProgres = True
@@ -340,7 +341,7 @@ class checkGitHubUpdateScreen(Screen):
 
 			if fileExists(self.filePath):
 				os.remove(self.filePath)
-			downloadPage(toBinary(self.downloadURL), self.filePath).addCallback(self.downloadFinished).addErrback(self.downloadError)
+			downloadFile(self.downloadURL, self.filePath, self.tempFilePath).addCallback(self.downloadFinished).addErrback(self.downloadError)
 
 	def keyCancel(self):
 		self.close()
@@ -359,8 +360,8 @@ class checkGitHubUpdateScreen(Screen):
 			if self.progress > 100:
 				self.progress = 10
 		else:
-			if os.path.exists(self.filePath):
-				kBytesDownloaded = int(os.path.getsize(self.filePath) / 1024)
+			if os.path.exists(self.tempFilePath):
+				kBytesDownloaded = int(os.path.getsize(self.tempFilePath) / 1024)
 			else:
 				kBytesDownloaded = 0
 

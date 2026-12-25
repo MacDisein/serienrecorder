@@ -531,7 +531,8 @@ class serienRecMainChannelEdit(serienRecBaseScreen, Screen, HelpableScreen):
 		def onDownloadWebChannelsSuccessful(result):
 			self.createWebChannels(result, autoMatch)
 			self.database.setChannelListLastUpdate()
-		def onDownloadWebChannelsFailed():
+		def onDownloadWebChannelsFailed(error=None):
+			print("[SerienRecorder] doGetWebChannels() failed: %s" % str(error))
 			self['title'].setText("Fehler beim Laden der Wunschliste-Sender")
 			SRLogger.writeLog("Fehler beim Laden der Senderliste vom SerienServer.", True)
 

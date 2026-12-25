@@ -18,7 +18,7 @@ try:
 except ImportError:
 	import json
 
-from .SerienRecorderHelpers import isDreamOS, toBinary, toStr, STBHelpers
+from .SerienRecorderHelpers import isDreamOS, toStr, STBHelpers, downloadFile
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderLogWriter import SRLogger
@@ -102,8 +102,7 @@ def getCover(self, serien_name, serien_fsid, auto_check=False, forceReload=False
 				posterURL = SeriesServer().doGetCoverURL(0, serien_fsid)
 				#SRLogger.writeLog("Cover URL [%s] (%s) => %s" % (serien_name, serien_fsid, posterURL), True)
 				if posterURL:
-					from twisted.web import client
-					client.downloadPage(toBinary(posterURL), fsid_serien_cover_path).addCallback(showCover, self, fsid_serien_cover_path, False).addErrback(getCoverDataError, self, fsid_serien_cover_path)
+					downloadFile(posterURL, fsid_serien_cover_path).addCallback(showCover, self, fsid_serien_cover_path, False).addErrback(getCoverDataError, self, fsid_serien_cover_path)
 				else:
 					if config.plugins.serienRec.createPlaceholderCover.value:
 						open(fsid_serien_cover_path, "a").close()
