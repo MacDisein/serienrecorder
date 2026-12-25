@@ -12,7 +12,7 @@ from Tools import Notifications
 
 from . import SerienRecorder
 from .SerienRecorderLogWriter import SRLogger
-from .SerienRecorderDatabase import SRDatabase, SRSettingsCache
+from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderHelpers import STBHelpers, TimeHelpers, getDirname
 
 # Compiled once at import time - it must not be compiled again for every timer that is updated
@@ -29,7 +29,6 @@ class serienRecTimer:
 		self.messageList = []
 
 		self.database = SRDatabase(SerienRecorder.serienRecDataBaseFilePath)
-		self.settings = SRSettingsCache(self.database)
 		self.tempDB = None
 		# Contents of the recording directories, each directory is read only once per run
 		self.directories = {}
@@ -90,12 +89,11 @@ class serienRecTimer:
 		deactivatedTimers = self.database.getDeactivatedTimers()
 		for deactivatedTimer in deactivatedTimers:
 			yield
-			self.settings.refresh()
 			(serien_name, serien_fsid, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit) = deactivatedTimer
 			label_serie = "%s - S%sE%s - %s" % (serien_name, str(staffel).zfill(2), str(episode).zfill(2), serien_title)
 			print("[SerienRecorder] Getting deactivated timer from database (%s)" % label_serie)
 			if eit > 0:
-				markerType = self.settings.getMarkerType(serien_fsid)
+				markerType = self.database.getMarkerType(serien_fsid)
 				if markerType is None:
 					# Marker type not found in database => it's a movie
 					markerType = 1
@@ -103,10 +101,10 @@ class serienRecTimer:
 					markerType = int(markerType)
 
 				recordHandler = NavigationInstance.instance.RecordTimer
-				(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, staffel)
+				(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
 				channelName = self.getChannelName(stbRef)
 				try:
-					serien_altname = self.settings.getMarkerTimerName(serien_fsid)
+					serien_altname = self.database.getMarkerTimerName(serien_fsid)
 
 					timerFound = False
 					# suche in deaktivierten Timern
@@ -154,24 +152,24 @@ class serienRecTimer:
 
 					if not timerFound:
 						# versuche deaktivierten Timer (auf anderer Box) zu erstellen
-						(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
+						(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
 						                                                         config.plugins.serienRec.margin_before.value,
 						                                                         config.plugins.serienRec.margin_after.value)
 
 						# get VPS settings for channel
-						vpsSettings = self.settings.getVPS(serien_fsid, webChannel)
+						vpsSettings = self.database.getVPS(serien_fsid, webChannel)
 
 						# get tags from marker
-						tags = self.settings.getTags(serien_fsid)
+						tags = self.database.getTags(serien_fsid)
 
 						# get addToDatabase for marker
-						addToDatabase = self.settings.getAddToDatabase(serien_fsid)
+						addToDatabase = self.database.getAddToDatabase(serien_fsid)
 
 						# get autoAdjust for marker
-						autoAdjust = self.settings.getAutoAdjust(serien_fsid, webChannel)
+						autoAdjust = self.database.getAutoAdjust(serien_fsid, webChannel)
 
 						# get kind of timer for marker
-						kindOfTimer = self.settings.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
+						kindOfTimer = self.database.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
 
 						epgcache = eEPGCache.getInstance()
 						allevents = epgcache.lookupEvent(['IBD', (stbRef, 2, eit, -1)]) or []
@@ -281,7 +279,7 @@ class serienRecTimer:
 			old_dirname = timer.dirname
 			print("[SerienRecorder] Directory: [%s]" % str(timer.dirname) + " / " + str(dirname))
 			if timer.dirname != dirname:
-				(dirname, dirname_serie) = getDirname(self.settings, new_serien_name, serien_fsid, new_staffel)
+				(dirname, dirname_serie) = getDirname(self.database, new_serien_name, serien_fsid, new_staffel)
 				STBHelpers.createDirectory(serien_fsid, 0, dirname, dirname_serie)
 				timer.dirname = dirname
 				updateDirectory = True
@@ -342,11 +340,10 @@ class serienRecTimer:
 		transmissions = self.tempDB.getTransmissionsOrderedByNumberOfRecordings(NoOfRecords)
 		for transmission in transmissions:
 			yield
-			self.settings.refresh()
 			(serien_name, serien_wlid, serien_fsid, markerType, staffel, episode, title, anzahl) = transmission
-			(noOfRecords, preferredChannel, useAlternativeChannel) = self.settings.getPreferredMarkerChannels(serien_fsid, config.plugins.serienRec.useAlternativeChannel.value, config.plugins.serienRec.NoOfRecords.value)
+			(noOfRecords, preferredChannel, useAlternativeChannel) = self.database.getPreferredMarkerChannels(serien_fsid, config.plugins.serienRec.useAlternativeChannel.value, config.plugins.serienRec.NoOfRecords.value)
 
-			(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, staffel)
+			(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
 			self.enableDirectoryCreation = False
 
 			self.konflikt = ""
@@ -372,7 +369,7 @@ class serienRecTimer:
 
 					print("[SerienRecorder] Transmission for deactivated timer: %s" % label_serie)
 					# set the lead/follow-up time
-					(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
+					(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
 					                                                         config.plugins.serienRec.margin_before.value,
 					                                                         config.plugins.serienRec.margin_after.value)
 
@@ -445,7 +442,7 @@ class serienRecTimer:
 			 excludedWeekdays, updateFromEPG, source) = transmissionForTimer
 
 			# set the lead/follow-up time
-			(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
+			(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
 			                                                         config.plugins.serienRec.margin_before.value,
 			                                                         config.plugins.serienRec.margin_after.value)
 
@@ -491,7 +488,7 @@ class serienRecTimer:
 					continue
 
 				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
 					(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(episode, serien_fsid, staffel, title)
 					if count_manually >= AnzahlAufnahmen or (count_primary_bouquet >= AnzahlAufnahmen or (secondary_bouquet_active and count_secondary_bouquet >= AnzahlAufnahmen) or (primary_bouquet_active and count_primary_bouquet >= AnzahlAufnahmen)):
 						SRLogger.writeLogFilter("added", "' %s ' - Eingestellte Anzahl Timer für diese Episode%s wurden bereits erstellt → ' %s '" % (label_serie, optionalText, check_SeasonEpisode))
@@ -534,7 +531,7 @@ class serienRecTimer:
 				useBouquetCheck = config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value
 				if useBouquetCheck:
 					# Die Sender-Zuordnung ändert sich innerhalb der Schleife nicht - nur einmal aus der Datenbank lesen
-					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
 				for idx, entry in enumerate(splitedSeasonEpisodeList):
 					splitedTitle = None
 					if useTitles:
@@ -583,7 +580,7 @@ class serienRecTimer:
 					SRLogger.writeLogFilter("timeRange", "' %s ' - Sendung (%s) nicht in Zeitspanne [%s]" % (label_serie, timeRangeTransmission, timeRangeConfigured))
 
 					# forced recording activated?
-					if not self.settings.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
+					if not self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
 						continue
 
 					# backup timer data for post-processing
@@ -600,7 +597,7 @@ class serienRecTimer:
 				#
 				# Ueberpruefe ob der sendetermin innerhalb der Wartezeit für Wiederholungen liegt
 				#
-				if self.settings.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
+				if self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
 					TimeSpan_time = int(future_time) + (int(config.plugins.serienRec.TimeSpanForRegularTimer.value) - int(config.plugins.serienRec.checkfordays.value)) * 86400
 					if int(timer_start_unixtime) > int(TimeSpan_time):
 						# backup timer data for postprocessing
@@ -631,7 +628,7 @@ class serienRecTimer:
 			# post-processing for rerun
 			for title, staffel, episode, label_serie, timer_start_unixtime, timer_end_unixtime, timer_stbRef, dirname, serien_name, serien_wlid, serien_fsid, markerType, webChannel, timer_stbChannel, check_SeasonEpisode, vomMerkzettel, current_time, future_time in forceRecordings_W:
 				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
 					(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(episode, serien_fsid, staffel, title)
 					if count_manually >= 1 or (count_primary_bouquet >= 1 or (secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
 						continue
@@ -650,7 +647,7 @@ class serienRecTimer:
 			# post-processing for forced recordings
 			for title, staffel, episode, label_serie, timer_start_unixtime, timer_end_unixtime, timer_stbRef, dirname, serien_name, serien_wlid, serien_fsid, markerType, webChannel, timer_stbChannel, check_SeasonEpisode, vomMerkzettel, current_time, future_time in forceRecordings:
 				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
 					(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(episode, serien_fsid, staffel, title)
 					if count_manually >= 1 or (count_primary_bouquet >= 1 or (secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
 						continue
@@ -718,21 +715,21 @@ class serienRecTimer:
 	            vomMerkzettel=False, tryDisabled=False):
 
 		print("[SerienRecorder] doTimer: %s [%s]" % (label_serie, str(start_unixtime)))
-		(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
+		(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
 		                                                         config.plugins.serienRec.margin_before.value,
 		                                                         config.plugins.serienRec.margin_after.value)
 
-		epgSeriesName = self.settings.getMarkerEPGName(serien_fsid)
+		epgSeriesName = self.database.getMarkerEPGName(serien_fsid)
 		if len(epgSeriesName) == 0 or epgSeriesName == serien_name:
 			epgSeriesName = ""
 
-		timerSeriesName = self.settings.getMarkerTimerName(serien_fsid)
+		timerSeriesName = self.database.getMarkerTimerName(serien_fsid)
 		if len(timerSeriesName) == 0 or timerSeriesName == serien_name:
 			timerSeriesName = ""
 
 		# try to get eventID (eit) from epgCache
 		eit = 0
-		if self.settings.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value):
+		if self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value):
 			print("[SerienRecorder] Update data from EPG")
 			eit, start_unixtime, end_unixtime = STBHelpers.getStartEndTimeFromEPG(start_unixtime, end_unixtime, margin_before, serien_name, title, epgSeriesName, stbRef)
 
@@ -754,22 +751,22 @@ class serienRecTimer:
 			return True
 
 		# get VPS settings for channel
-		vpsSettings = self.settings.getVPS(serien_fsid, webChannel)
+		vpsSettings = self.database.getVPS(serien_fsid, webChannel)
 
 		# get tags from marker
-		tags = self.settings.getTags(serien_fsid)
+		tags = self.database.getTags(serien_fsid)
 
 		# get addToDatabase for marker
-		addToDatabase = self.settings.getAddToDatabase(serien_fsid)
+		addToDatabase = self.database.getAddToDatabase(serien_fsid)
 
 		# get autoAdjust for marker
-		autoAdjust = self.settings.getAutoAdjust(serien_fsid, webChannel)
+		autoAdjust = self.database.getAutoAdjust(serien_fsid, webChannel)
 
 		# get kind of timer for marker
-		kindOfTimer = self.settings.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
+		kindOfTimer = self.database.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
 
 		# install missing covers
-		(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, season)
+		(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, season)
 		STBHelpers.createDirectory(serien_fsid, markerType, dirname, dirname_serie, True)
 
 		# versuche timer anzulegen
@@ -805,7 +802,7 @@ class serienRecTimer:
 									splitedTitle = splitedTitleList[idx]
 								alreadyExists = 0
 								if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-									(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
+									(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
 									(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(entry[1], serien_fsid, entry[0], splitedTitle)
 									if count_manually >= 1 or ((secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
 										alreadyExists = 1
@@ -945,7 +942,6 @@ class serienRecTimer:
 		timers = self.database.getAllTimer(current_time)
 		for timer in timers:
 			yield
-			self.settings.refresh()
 			try:
 				(row_id, serien_name, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit, active, serien_fsid) = timer
 			except ValueError:
@@ -962,14 +958,14 @@ class serienRecTimer:
 				SRLogger.writeLog("   Timer konnte nicht aktualisiert werden, der zugeordnete Box-Sender konnte nicht gefunden werden @ %s" % webChannel)
 				continue
 
-			markerType = self.settings.getMarkerType(serien_fsid)
+			markerType = self.database.getMarkerType(serien_fsid)
 			if markerType is None:
 				# Marker type not found in database => it's a movie
 				markerType = 1
 			else:
 				markerType = int(markerType)
 
-			(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel, config.plugins.serienRec.margin_before.value, config.plugins.serienRec.margin_after.value)
+			(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel, config.plugins.serienRec.margin_before.value, config.plugins.serienRec.margin_after.value)
 			epg_timespan = int(STBHelpers.getEPGTimeSpan() * 60)
 			# If the transmission starts before the start time set in the timer, the getTransmission query doesn't return this transmission,
 			# so we use the configured EPG timespan to make sure the transmission is considered
@@ -990,10 +986,10 @@ class serienRecTimer:
 				new_serien_endtime = 0
 				new_serien_time_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(new_serien_time)))
 
-			updateFromEPG = self.settings.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
+			updateFromEPG = self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
 			title = "%s - S%sE%s - %s" % (new_serien_name, str(new_staffel).zfill(2), str(new_episode).zfill(2), new_serien_title)
 
-			(dirname, dirname_serie) = getDirname(self.settings, new_serien_name, serien_fsid, new_staffel)
+			(dirname, dirname_serie) = getDirname(self.database, new_serien_name, serien_fsid, new_staffel)
 
 			if new_serien_time > 0 and new_serien_endtime > 0:
 				start_unixtime = new_serien_time - (int(margin_before) * 60)
@@ -1003,7 +999,7 @@ class serienRecTimer:
 
 			updateFromEPGFailed = False
 			if updateFromEPG:
-				epgSeriesName = self.settings.getMarkerEPGName(serien_fsid)
+				epgSeriesName = self.database.getMarkerEPGName(serien_fsid)
 				if len(epgSeriesName) == 0 or epgSeriesName == serien_name:
 					epgSeriesName = ""
 				
@@ -1053,10 +1049,10 @@ class serienRecTimer:
 			print("[SerienRecorder] Try to modify enigma2 timer: %s [%d]" % (title, serien_time))
 			try:
 				# get VPS settings for channel
-				vpsSettings = self.settings.getVPS(serien_fsid, webChannel)
+				vpsSettings = self.database.getVPS(serien_fsid, webChannel)
 
 				# get timer series name
-				timerSeriesName = self.settings.getMarkerTimerName(serien_fsid)
+				timerSeriesName = self.database.getMarkerTimerName(serien_fsid)
 
 				# update box timer
 				self.update(self.getBoxTimer(stbRef, serien_time), eit, end_unixtime, new_episode,

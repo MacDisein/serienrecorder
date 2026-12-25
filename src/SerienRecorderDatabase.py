@@ -6,7 +6,6 @@ except ImportError:
 
 import shutil, sqlite3, time, os
 from contextlib import contextmanager
-from functools import partial
 
 from .SerienRecorderHelpers import getChangedSeriesNames, PY2, toStr
 from .SerienRecorderLogWriter import SRLogger
@@ -704,14 +703,6 @@ class SRDatabase:
 			return False
 		self.rebuild()
 		return True
-
-	def getDataVersion(self):
-		"""The value changes if another connection has changed the database, None if it isn't supported by SQLite."""
-		cur = self._srDBConn.cursor()
-		cur.execute("PRAGMA data_version")
-		row = cur.fetchone()
-		cur.close()
-		return row[0] if row else None
 
 	def backup(self, backupFilePath):
 		cur = self._srDBConn.cursor()
@@ -1826,48 +1817,6 @@ class SRDatabase:
 		cur = self._srDBConn.cursor()
 		cur.execute("DELETE FROM undolog_timer WHERE created < date('now', '-30 day')")
 		cur.close()
-
-# ----------------------------------------------------------------------------------------------------------------------
-
-class SRSettingsCache:
-	"""
-	Marker and channel settings for the duration of a check.
-
-	Provides the getters of SRDatabase listed below, but every value is read from the database only once,
-	no matter how many timers and transmissions need it. refresh() has to be called before each step of the check,
-	it discards the values if the settings have been changed meanwhile, e.g. with the web interface.
-	"""
-	GETTERS = ('getDirNames', 'getMargins', 'getVPS', 'getTags', 'getAddToDatabase', 'getAutoAdjust', 'getKindOfTimer',
-	           'getUpdateFromEPG', 'getForceRecording', 'getSpecialsAllowed', 'getTimeSpan', 'getPreferredMarkerChannels',
-	           'getMarkerEPGName', 'getMarkerTimerName', 'getMarkerType', 'isBouquetActive')
-
-	def __init__(self, database):
-		self._database = database
-		self._version = None
-		self._values = {}
-
-	def refresh(self):
-		version = self._database.getDataVersion()
-		# Without support by SQLite the values are only valid for the current step
-		if version is None or version != self._version:
-			self._values.clear()
-			self._version = version
-
-	def __getattr__(self, name):
-		if name not in self.GETTERS:
-			raise AttributeError(name)
-
-		# Don't store the partial in the instance: a reference cycle would delay the closing of the database connection
-		return partial(self._get, name)
-
-	def _get(self, name, *args):
-		# The global time span is a list
-		key = (name,) + tuple(tuple(arg) if isinstance(arg, list) else arg for arg in args)
-		if key not in self._values:
-			self._values[key] = getattr(self._database, name)(*args)
-		value = self._values[key]
-		# The caller may change or keep the list, e.g. the tags of a timer
-		return list(value) if isinstance(value, list) else value
 
 # ----------------------------------------------------------------------------------------------------------------------
 
