@@ -75,12 +75,15 @@ class serienRecTimer:
 
 		return timer_description
 
+	# activate(), search() and adjustEPGtimes() are generators, they are processed step by step by a CooperativeTask
+
 	def activate(self):
 		# versuche deaktivierte Timer zu aktivieren oder auf anderer Box zu erstellen
 		from enigma import eEPGCache
 
 		deactivatedTimers = self.database.getDeactivatedTimers()
 		for deactivatedTimer in deactivatedTimers:
+			yield
 			(serien_name, serien_fsid, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit) = deactivatedTimer
 			label_serie = "%s - S%sE%s - %s" % (serien_name, str(staffel).zfill(2), str(episode).zfill(2), serien_title)
 			print("[SerienRecorder] Getting deactivated timer from database (%s)" % label_serie)
@@ -343,6 +346,7 @@ class serienRecTimer:
 
 		transmissions = self.tempDB.getTransmissionsOrderedByNumberOfRecordings(NoOfRecords)
 		for transmission in transmissions:
+			yield
 			(serien_name, serien_wlid, serien_fsid, markerType, staffel, episode, title, anzahl) = transmission
 			(noOfRecords, preferredChannel, useAlternativeChannel) = self.database.getPreferredMarkerChannels(serien_fsid, config.plugins.serienRec.useAlternativeChannel.value, config.plugins.serienRec.NoOfRecords.value)
 
@@ -916,6 +920,7 @@ class serienRecTimer:
 		eventsNotFound = ""
 		timers = self.database.getAllTimer(current_time)
 		for timer in timers:
+			yield
 			try:
 				(row_id, serien_name, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit, active, serien_fsid) = timer
 			except ValueError:

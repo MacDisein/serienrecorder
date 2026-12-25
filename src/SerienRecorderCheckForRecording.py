@@ -10,7 +10,7 @@ from Tools import Notifications
 from enigma import getDesktop, eTimer, quitMainloop
 from Screens.MessageBox import MessageBox
 
-from .SerienRecorderHelpers import SRAPIVERSION, STBHelpers, TimeHelpers, isDreamOS, createBackup, createCompressedBackup, getDirname, toStr
+from .SerienRecorderHelpers import SRAPIVERSION, STBHelpers, TimeHelpers, isDreamOS, createBackup, createCompressedBackup, getDirname, toStr, runInThread, CooperativeTask, TaskAborted
 from .SerienRecorder import serienRecDataBaseFilePath, getCover, initDB
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderDatabase import SRDatabase, SRTempDatabase
@@ -29,12 +29,14 @@ refreshTimerConnection = None
 ########################################################################################################################
 
 class downloadTransmissionsThread(threading.Thread):
-	def __init__(self, index, jobs, server, results):
+	def __init__(self, index, jobs, server, results, abortEvent):
 		threading.Thread.__init__(self)
+		self.daemon = True
 		self.index = index
 		self.jobQueue = jobs
 		self.resultQueue = results
 		self.server = server
+		self.abortEvent = abortEvent
 
 	def run(self):
 		while True:
@@ -43,70 +45,34 @@ class downloadTransmissionsThread(threading.Thread):
 				data = self.jobQueue.get_nowait()
 			except Queue.Empty:
 				return
-			try:
-				self.download(data)
-			finally:
-				# Without task_done() jobQueue.join() would never return
-				self.jobQueue.task_done()
+			self.download(data)
 
 	def download(self, data):
 		(seriesID, fsID, timeSpan, markerChannels, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, limitedChannels) = data
-		try:
-			isTransmissionFailed = False
-			transmissions = self.server.doGetTransmissions(seriesID, timeSpan, markerChannels)
-		except:
-			isTransmissionFailed = True
-			transmissions = None
-		self.resultQueue.put((isTransmissionFailed, transmissions, seriesID, fsID, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, limitedChannels))
-
-class processEMailDataThread(threading.Thread):
-	def __init__(self, index, emailData, jobs, results):
-		threading.Thread.__init__(self)
-		self.index = index
-		self.jobQueue = jobs
-		self.resultQueue = results
-		self.emailData = emailData
-
-	def run(self):
-		while True:
+		isTransmissionFailed = True
+		transmissions = None
+		# The main thread waits for exactly one result per job, therefore a result is delivered in any case
+		if not self.abortEvent.is_set():
 			try:
-				# Never wait here - another thread could have fetched the last job in the meantime
-				data = self.jobQueue.get_nowait()
-			except Queue.Empty:
-				return
-			try:
-				self.process(data)
-			finally:
-				# Without task_done() jobQueue.join() would never return
-				self.jobQueue.task_done()
+				transmissions = self.server.doGetTransmissions(seriesID, timeSpan, markerChannels)
+				isTransmissionFailed = False
+			except:
+				transmissions = None
 
-	def process(self, data):
-		(markerChannels, seriesID, fsID, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, markerType, limitedChannels) = data
-		try:
-			transmissions = []
-			for key in list(self.emailData.keys()):
-				if self.emailData[key][0][0] == seriesTitle:
-					fsID = key
-					break
-			for transmission in self.emailData[fsID]:
-				if transmission[1] in markerChannels:
-					transmissions.append(transmission[0:-1])
-		except Exception as e:
-			print("[SerienRecorder] TV-Planer: Processing of ' %s ' failed: [%s]" % (toStr(seriesTitle), str(e)))
-			# None is logged as an error by processTransmission()
-			transmissions = None
+		from twisted.internet import reactor
+		reactor.callFromThread(self.resultQueue.put, (isTransmissionFailed, transmissions, seriesID, fsID, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, limitedChannels))
 
-		self.resultQueue.put((transmissions, seriesID, fsID, seriesTitle, season, fromEpisode, numberOfRecords, currentTime, futureTime, excludedWeekdays, markerType, limitedChannels))
-
-class backgroundThread(threading.Thread):
-	def __init__(self, fnc):
-		threading.Thread.__init__(self)
-		self.result = None
-		self.fnc = fnc
-		self.setDaemon(True)
-
-	def run(self):
-		self.result = self.fnc()
+def getTransmissionsFromEMail(emailData, seriesTitle, fsID, markerChannels):
+	try:
+		for key in emailData:
+			if emailData[key][0][0] == seriesTitle:
+				fsID = key
+				break
+		return fsID, [transmission[0:-1] for transmission in emailData[fsID] if transmission[1] in markerChannels]
+	except Exception as e:
+		print("[SerienRecorder] TV-Planer: Processing of ' %s ' failed: [%s]" % (toStr(seriesTitle), str(e)))
+		# None is logged as an error by processTransmission()
+		return fsID, None
 
 ########################################################################################################################
 
@@ -137,9 +103,44 @@ class serienRecCheckForRecording:
 		self.autoCheckFinished = False
 		self.transmissionFailed = False
 		self.fullCheckTime = None
+		self.task = None
+		self.abortEvent = threading.Event()
+		self.pendingCheck = False
+		self.finishedCallbacks = []
+		self.progress = ""
+
+	def isRunning(self):
+		return self.task is not None
+
+	def getProgress(self):
+		return self.progress
+
+	def abort(self):
+		if self.task:
+			print("[SerienRecorder] Abort check")
+			self.abortEvent.set()
+			self.task.abort()
+
+	def whenFinished(self):
+		"""Returns a Deferred which is called as soon as the current or the next check has been finished."""
+		from twisted.internet.defer import Deferred
+		finished = Deferred()
+		self.finishedCallbacks.append(finished)
+		return finished
 
 	def initialize(self, session, manuell, tvplaner_manuell=False):
-		self.session = session
+		if session:
+			self.session = session
+
+		if self.isRunning():
+			# The state of the running check must not be changed
+			print("[SerienRecorder] Check is already running")
+			if not manuell:
+				self.stopRefreshTimer()
+				self.scheduleAutoCheck()
+				self.addEPGRefreshNotifier()
+			return
+
 		self.manuell = manuell
 		self.tvplaner_manuell = tvplaner_manuell
 
@@ -166,14 +167,7 @@ class serienRecCheckForRecording:
 		self.uhrzeit = time.strftime("%a, %d.%m.%Y - %H:%M:%S", lt)
 		SRLogger.writeLog("\n---------' %s '---------" % self.uhrzeit, True)
 
-		global refreshTimer
-		if refreshTimer:
-			refreshTimer.stop()
-			refreshTimer = None
-
-		global refreshTimerConnection
-		if refreshTimerConnection:
-			refreshTimerConnection = None
+		self.stopRefreshTimer()
 
 		if config.plugins.serienRec.autochecktype.value == "0":
 			SRLogger.writeLog("Automatischer Timer-Suchlauf ist deaktiviert - nur manuelle Timersuche", True)
@@ -182,8 +176,26 @@ class serienRecCheckForRecording:
 		elif config.plugins.serienRec.autochecktype.value == "2":
 			SRLogger.writeLog("Automatischer Timer-Suchlauf ist aktiviert - er wird nach dem EPGRefresh ausgeführt", True)
 
-		if not self.manuell and config.plugins.serienRec.autochecktype.value == "1" and config.plugins.serienRec.timeUpdate.value:
-			deltatime = self.getNextAutoCheckTimer(lt)
+		if self.manuell:
+			print("[SerienRecorder] checkRecTimer manuell.")
+			# self.manuell is reset at the end of the check
+			self.startCheck()
+		else:
+			self.scheduleAutoCheck()
+			self.addEPGRefreshNotifier()
+
+	@staticmethod
+	def stopRefreshTimer():
+		global refreshTimer, refreshTimerConnection
+		if refreshTimer:
+			refreshTimer.stop()
+			refreshTimer = None
+		refreshTimerConnection = None
+
+	def scheduleAutoCheck(self):
+		global refreshTimer, refreshTimerConnection
+		if config.plugins.serienRec.autochecktype.value == "1" and config.plugins.serienRec.timeUpdate.value:
+			deltatime = self.getNextAutoCheckTimer(time.localtime())
 			refreshTimer = eTimer()
 			if isDreamOS():
 				refreshTimerConnection = refreshTimer.timeout.connect(self.startCheck)
@@ -194,18 +206,13 @@ class serienRecCheckForRecording:
 			print("[SerienRecorder] Verbleibende Zeit: %s Stunden" % (TimeHelpers.td2HHMMstr(datetime.timedelta(minutes=deltatime + int(config.plugins.serienRec.maxDelayForAutocheck.value)))))
 			SRLogger.writeLog("Verbleibende Zeit bis zum nächsten automatischen Timer-Suchlauf: %s Stunden\n" % TimeHelpers.td2HHMMstr(datetime.timedelta(minutes=deltatime + int(config.plugins.serienRec.maxDelayForAutocheck.value))), True)
 
-		if self.manuell:
-			print("[SerienRecorder] checkRecTimer manuell.")
-			self.startCheck()
-			self.manuell = False
-			self.tvplaner_manuell = False
-		else:
-			try:
-				from Plugins.Extensions.EPGRefresh.EPGRefresh import epgrefresh
-				self.epgrefresh_instance = epgrefresh
-				config.plugins.serienRec.autochecktype.addNotifier(self.setEPGRefreshCallback)
-			except Exception as e:
-				SRLogger.writeLog("EPGRefresh plugin nicht installiert! " + str(e), True)
+	def addEPGRefreshNotifier(self):
+		try:
+			from Plugins.Extensions.EPGRefresh.EPGRefresh import epgrefresh
+			self.epgrefresh_instance = epgrefresh
+			config.plugins.serienRec.autochecktype.addNotifier(self.setEPGRefreshCallback)
+		except Exception as e:
+			SRLogger.writeLog("EPGRefresh plugin nicht installiert! " + str(e), True)
 
 	def isAutoCheckFinished(self):
 		return self.autoCheckFinished
@@ -251,8 +258,62 @@ class serienRecCheckForRecording:
 			getCover(self, Serie, fsID, True)
 
 	def startCheck(self):
-		self.database = SRDatabase(serienRecDataBaseFilePath)
+		if self.isRunning():
+			# An automatic check is due while a (manual) check is running - make up for it afterwards
+			print("[SerienRecorder] Check is already running - start the next one afterwards")
+			self.pendingCheck = True
+			return
+
 		self.autoCheckFinished = False
+		self.abortEvent = threading.Event()
+		self.progress = ""
+		self.transmissionFailed = False
+		# Set if this run is a full check, it is saved at the end of the run
+		self.fullCheckTime = None
+
+		self.task = CooperativeTask(self.check(), self.onCheckFinished, self.onCheckFailed)
+		self.task.start()
+
+	def onCheckFinished(self):
+		self.task = None
+		self.tempDB = None
+		self.database = None
+		self.manuell = False
+		self.tvplaner_manuell = False
+
+		# trigger read of log file
+		self.autoCheckFinished = True
+
+		finishedCallbacks, self.finishedCallbacks = self.finishedCallbacks, []
+		for finished in finishedCallbacks:
+			finished.callback(None)
+
+		if self.pendingCheck:
+			self.pendingCheck = False
+			self.startCheck()
+
+	def onCheckFailed(self, error):
+		try:
+			if isinstance(error, TaskAborted):
+				SRLogger.writeLog("\n---------' Timer-Suchlauf wurde abgebrochen '---------", True)
+			else:
+				SRLogger.writeLog("\n---------' Timer-Suchlauf wegen eines Fehlers beendet [%s] '---------" % str(error), True)
+
+			self.removeMovieMarkers()
+			# The check is incomplete - always do a full check with the next run
+			self.setLastFullCheckTime(int(0))
+
+			SRLogger.backup()
+			if not isinstance(error, TaskAborted):
+				# The check can be aborted by the user only - don't shut down the box while it is used
+				self.askForDSB()
+		except Exception as e:
+			print("[SerienRecorder] Error while finishing a failed check: %s" % str(e))
+		self.onCheckFinished()
+
+	def check(self):
+		"""Generator for a CooperativeTask - all blocking network and file operations run in worker threads."""
+		self.database = SRDatabase(serienRecDataBaseFilePath)
 
 		print("[SerienRecorder] Starting check")
 
@@ -266,7 +327,7 @@ class serienRecCheckForRecording:
 		SRLogger.checkFileAccess()
 		if config.plugins.serienRec.AutoBackup.value != "0":
 			# Try to access the backup directory to wake up the disks
-			os.path.exists(config.plugins.serienRec.BackupPath.value)
+			yield runInThread(os.path.exists, config.plugins.serienRec.BackupPath.value)
 
 		SRLogger.writeLog("\n---------' %s '---------" % self.uhrzeit, True)
 
@@ -386,7 +447,9 @@ class serienRecCheckForRecording:
 		# teste Verbindung ins Internet
 		print("[SerienRecorder] Check internet connection")
 		from .SerienRecorderHelpers import testWebConnection
-		if not testWebConnection():
+		self.progress = "Verbindung wird geprüft"
+		isConnected = yield runInThread(testWebConnection)
+		if not isConnected:
 			SRLogger.writeLog("\nKeine Verbindung ins Internet. Suchlauf wurde abgebrochen!!\n", True)
 
 			# Statistik
@@ -398,8 +461,6 @@ class serienRecCheckForRecording:
 			SRLogger.backup()
 			from .SerienRecorderTVPlaner import backupTVPlanerHTML
 			backupTVPlanerHTML()
-
-			self.autoCheckFinished = True
 
 			if config.plugins.serienRec.AutoBackup.value == "after":
 				if config.plugins.serienRec.createCompressedBackup.value:
@@ -418,31 +479,25 @@ class serienRecCheckForRecording:
 			recordDirectories = self.database.getRecordDirectories(config.plugins.serienRec.savetopath.value)
 			for directory in recordDirectories:
 				SRLogger.writeLog("  ' %s '" % directory, True)
-				os.path.exists(directory)
-		except:
+				yield runInThread(os.path.exists, directory)
+		except Exception:
 			SRLogger.writeLog("Es konnten nicht alle Aufnahmeverzeichnisse gefunden werden", True)
 
 		if not self.manuell and config.plugins.serienRec.firstscreen.value == "0":
 			# Refresh Planer-Cache if not called manually and first screen is Planer
 			print("[SerienRecorder] Update series planer data")
-			from twisted.internet import reactor
 			from .SerienRecorderSeriesPlanner import serienRecSeriesPlanner
-			seriesPlanner = serienRecSeriesPlanner()
-			reactor.callFromThread(seriesPlanner.updatePlannerData)
+			self.progress = "Serien-Planer wird geladen"
+			yield serienRecSeriesPlanner().updatePlannerData()
 
 		# if config.plugins.serienRec.downloadCover.value:
 		#	reactor.callFromThread(self.getMarkerCover())
 
-		self.startCheckTransmissions()
+		yield self.checkTransmissions()
 
-	def startCheckTransmissions(self):
+	def checkTransmissions(self):
 		print("[SerienRecorder] Start check transmissions")
 
-		self.transmissionFailed = False
-		# Set if this run is a full check, it is saved at the end of the run
-		self.fullCheckTime = None
-
-		self.database = SRDatabase(serienRecDataBaseFilePath)
 		self.tempDB = SRTempDatabase()
 		self.tempDB.initialize()
 
@@ -483,14 +538,11 @@ class serienRecCheckForRecording:
 			# is only running for the transmissions received by email.
 			try:
 				from .SerienRecorderTVPlaner import getEmailData
-				emailParserThread = backgroundThread(getEmailData)
-				emailParserThread.start()
-				emailParserThread.join()
-				self.emailData = emailParserThread.result
-				del emailParserThread
-			except:
+				self.progress = "TV-Planer E-Mail wird geladen"
+				self.emailData = yield runInThread(getEmailData)
+			except Exception as e:
+				print("[SerienRecorder] TV-Planer exception: %s" % str(e))
 				SRLogger.writeLog("TV-Planer Verarbeitung fehlgeschlagen!", True)
-				print("[SerienRecorder] TV-Planer exception!")
 				self.emailData = None
 		print("[SerienRecorder] lastFullCheckTime %s" % time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(config.plugins.serienRec.tvplaner_last_full_check.value))))
 		if self.emailData is None:
@@ -535,9 +587,10 @@ class serienRecCheckForRecording:
 					print("[SerienRecorder] Processing data from Serien-Server")
 
 				# Create a job queue to keep the jobs processed by the threads
-				# Create a result queue to keep the results of the job threads
+				# Create a result queue to keep the results of the job threads, it's only used in the main thread
+				from twisted.internet.defer import DeferredQueue
 				jobQueue = Queue.Queue()
-				resultQueue = Queue.Queue()
+				resultQueue = DeferredQueue()
 
 				for serienTitle, SerieUrl, SerieStaffel, SerieSender, AbEpisode, AnzahlAufnahmen, SerieEnabled, excludedWeekdays, skipSeriesServer, markerType, fsID, forceRecording in self.markers:
 					if config.plugins.serienRec.tvplaner.value:
@@ -592,24 +645,23 @@ class serienRecCheckForRecording:
 						SRLogger.writeLogFilter("allowedEpisodes", "' %s ' - Für diesen Serien-Marker sind die Staffeln eingeschränkt - es werden nicht alle Ausstrahlungstermine berücksichtigt." % serienTitle)
 
 				# Create the threads
+				numberOfJobs = jobQueue.qsize()
 				server = SeriesServer()
-				for i in range(4):
-					worker = downloadTransmissionsThread(i, jobQueue, server, resultQueue)
-					worker.setDaemon(True)
-					worker.start()
+				for i in range(min(4, numberOfJobs)):
+					downloadTransmissionsThread(i, jobQueue, server, resultQueue, self.abortEvent).start()
 
-				jobQueue.join()
 				number_of_server_transmissions = 0
 				number_of_server_series = 0
-				while not resultQueue.empty():
-					(isTransmissionFailed, transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, excludedWeekdays, limitedChannels) = resultQueue.get()
+				# Process the results as soon as they arrive
+				for i in range(numberOfJobs):
+					self.progress = "%d/%d Serien" % (i, numberOfJobs)
+					(isTransmissionFailed, transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, excludedWeekdays, limitedChannels) = yield resultQueue.get()
 					if isTransmissionFailed:
 						self.transmissionFailed = True
 					self.processTransmission(transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, limitedChannels, 0, excludedWeekdays, 0)
 					if transmissions:
 						number_of_server_transmissions += len(transmissions)
 						number_of_server_series += 1
-					resultQueue.task_done()
 
 				SRLogger.writeLog("\nEs wurden ' %d ' Ausstrahlungstermine für ' %d ' Serien vom SerienServer abgerufen." % (number_of_server_transmissions, number_of_server_series), True)
 				(number_of_considered_transmissions, number_of_considered_series) = self.tempDB.countTransmissions(0)
@@ -651,10 +703,12 @@ class serienRecCheckForRecording:
 			SRLogger.writeLog("\n---------' Verarbeite Daten aus TV-Planer E-Mail '---------\n", True)
 			print("[SerienRecorder] Processing data from TV-Planer e-mail")
 
-			jobQueue = Queue.Queue()
-			resultQueue = Queue.Queue()
+			self.progress = "TV-Planer E-Mail wird verarbeitet"
+			number_of_planer_transmissions = 0
+			number_of_planer_series = 0
 
 			for serienTitle, SerieUrl, SerieStaffel, SerieSender, AbEpisode, AnzahlAufnahmen, SerieEnabled, excludedWeekdays, skipSeriesServer, markerType, fsID, forceRecording in self.database.getMarkers(config.plugins.serienRec.BoxID.value, config.plugins.serienRec.NoOfRecords.value, list(self.emailData.keys())):
+				yield
 				if SerieEnabled:
 					# Process only if series is enabled
 					limitedChannels = False
@@ -666,7 +720,11 @@ class serienRecCheckForRecording:
 						SRLogger.writeLogFilter("channels", "' %s ' - Für diesen Serien-Marker sind die Sender eingeschränkt - es werden nicht alle Ausstrahlungstermine berücksichtigt." % serienTitle)
 						limitedChannels = True
 
-					jobQueue.put((markerChannels, SerieUrl, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, excludedWeekdays, markerType, limitedChannels))
+					(emailFSID, transmissions) = getTransmissionsFromEMail(self.emailData, serienTitle, fsID, markerChannels)
+					self.processTransmission(transmissions, SerieUrl, emailFSID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, limitedChannels, 1, excludedWeekdays, markerType)
+					if transmissions:
+						number_of_planer_transmissions += len(transmissions)
+						number_of_planer_series += 1
 				else:
 					SRLogger.writeLog("' %s ' - Dieser Serien-Marker ist deaktiviert - es werden keine Timer angelegt." % serienTitle, True)
 
@@ -677,28 +735,12 @@ class serienRecCheckForRecording:
 				else:
 					SRLogger.writeLogFilter("allowedEpisodes", "' %s ' - Für diesen Serien-Marker sind die Staffeln eingeschränkt - es werden nicht alle Ausstrahlungstermine berücksichtigt." % serienTitle)
 
-			# Create the threads
-			for i in range(4):
-				worker = processEMailDataThread(i, self.emailData, jobQueue, resultQueue)
-				worker.setDaemon(True)
-				worker.start()
-
-			jobQueue.join()
-			number_of_planer_transmissions = 0
-			number_of_planer_series = 0
-			while not resultQueue.empty():
-				(transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, excludedWeekdays, markerType, limitedChannels) = resultQueue.get()
-				self.processTransmission(transmissions, seriesID, fsID, serienTitle, SerieStaffel, AbEpisode, AnzahlAufnahmen, current_time, future_time, limitedChannels, 1, excludedWeekdays, markerType)
-				if transmissions:
-					number_of_planer_transmissions += len(transmissions)
-					number_of_planer_series += 1
-				resultQueue.task_done()
-
 			SRLogger.writeLog("\nEs wurden ' %d ' Ausstrahlungstermine für ' %d ' Serien aus der TV-Planer E-Mail ausgelesen." % (number_of_planer_transmissions, number_of_planer_series), True)
 			(number_of_considered_transmissions, number_of_considered_series) = self.tempDB.countTransmissions(1)
 			SRLogger.writeLog("Berücksichtigt werden ' %d ' Ausstrahlungstermine für ' %d ' Serien.\n" % (number_of_considered_transmissions, number_of_considered_series), True)
 
-		self.createTimer()
+		self.progress = "Timer werden erstellt"
+		yield self.createTimer()
 		self.checkFinal()
 
 	def createTimer(self):
@@ -707,22 +749,21 @@ class serienRecCheckForRecording:
 		timer.setTempDB(self.tempDB)
 
 		# versuche deaktivierte Timer zu erstellen
-		timer.activate()
+		yield timer.activate()
 
 		# jetzt die Timer erstellen
 		for x in range(self.noOfRecords):
-			timer.search(x)
+			yield timer.search(x)
 
 		# gleiche alte Timer mit EPG ab
 		current_time = int(time.time())
-		timer.adjustEPGtimes(current_time)
+		self.progress = "Timer werden aktualisiert"
+		yield timer.adjustEPGtimes(current_time)
 		SRLogger.writeLog("\n", True)
 
 		# Datenbank aufräumen
 		self.database.rebuild()
 		self.tempDB.rebuild()
-
-		self.autoCheckFinished = True
 
 		(countTimer, countTimerUpdate, countNotActiveTimer, countTimerFromWishlist, countBoxOnlyTimer, self.messageList) = timer.getCounts()
 
@@ -763,16 +804,13 @@ class serienRecCheckForRecording:
 					statisticMessage, newSeasonOrEpisodeMessage), MessageBox.TYPE_INFO, timeout=10, id="Suchlauf wurde beendet")
 
 			if config.plugins.serienRec.channelUpdateNotification.value == '1':
-				from .SerienRecorderChannelScreen import checkChannelListTimelineness
-				channelListUpToDate = checkChannelListTimelineness(self.database)
-				if not channelListUpToDate:
+				from .SerienRecorderChannelScreen import isChannelListUpToDate
+				channelListLastUpdate = yield runInThread(SeriesServer.getChannelListLastUpdate)
+				if not isChannelListUpToDate(self.database, channelListLastUpdate):
 					Notifications.AddPopup("Die Senderliste wurde auf dem Serien-Server aktualisiert.\nSie muss auch im SerienRecorder aktualisiert werden.", MessageBox.TYPE_INFO, timeout=0, id="Senderliste aktualisieren")
 
-
-	def checkFinal(self):
-		print("[SerienRecorder] checkFinal")
-		# final processing
-		if config.plugins.serienRec.tvplaner.value and config.plugins.serienRec.tvplaner_movies.value:
+	def removeMovieMarkers(self):
+		if self.database and config.plugins.serienRec.tvplaner.value and config.plugins.serienRec.tvplaner_movies.value:
 			# remove all serien markers created for movies
 			try:
 				self.database.removeMovieMarkers()
@@ -780,6 +818,11 @@ class serienRecCheckForRecording:
 			except:
 				SRLogger.writeLog("' TV-Planer FilmMarker löschen fehlgeschlagen '", True)
 				print("[SerienRecorder] ' TV-Planer FilmMarker löschen fehlgeschlagen '")
+
+	def checkFinal(self):
+		print("[SerienRecorder] checkFinal")
+		# final processing
+		self.removeMovieMarkers()
 
 		if self.transmissionFailed:
 			# always do fullcheck after transmission error
@@ -797,9 +840,6 @@ class serienRecCheckForRecording:
 		from .SerienRecorderTVPlaner import backupTVPlanerHTML
 		backupTVPlanerHTML()
 
-		# trigger read of log file
-		self.autoCheckFinished = True
-		print("[SerienRecorder] checkFinal: autoCheckFinished")
 		if config.plugins.serienRec.autochecktype.value == "1":
 			lt = time.localtime()
 			deltatime = self.getNextAutoCheckTimer(lt)
@@ -809,9 +849,6 @@ class serienRecCheckForRecording:
 				if autoCheckDays < 0:
 					autoCheckDays = 0
 				SRLogger.writeLog("Verbleibende Zeit bis zum nächsten vollen Timer-Suchlauf: %d Tage" % autoCheckDays, True)
-
-		self.tempDB = None
-		self.database = None
 
 		# in den deep-standby fahren.
 		self.askForDSB()

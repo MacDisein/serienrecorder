@@ -13,7 +13,7 @@ from twisted.internet import defer
 
 from Tools.Directories import fileExists
 
-from .SerienRecorderHelpers import PicLoader, downloadFile
+from .SerienRecorderHelpers import PicLoader, downloadFile, runInThread, logFailure
 
 import os, shutil
 
@@ -66,7 +66,20 @@ class CoverSelectorScreen(Screen):
 
 		from .SerienRecorderSeriesServer import SeriesServer
 		print("[SerienRecorder] Get covers for id = " + str(self._serien_wlid))
-		covers = SeriesServer().getCoverURLs(self._serien_wlid)
+
+		def getCoverURLs(serien_wlid):
+			return SeriesServer().getCoverURLs(serien_wlid)
+
+		runInThread(getCoverURLs, self._serien_wlid).addCallbacks(self.downloadCovers, self.dataError).addErrback(logFailure)
+
+	def isClosed(self):
+		# The components of a closed screen are removed
+		return 'footer' not in self
+
+	def downloadCovers(self, covers):
+		if self.isClosed():
+			return
+
 		if covers is not None:
 			print("[SerienRecorder] Number of covers found = " + str(len(covers)))
 			self._numberOfCovers = len(covers)
@@ -86,14 +99,20 @@ class CoverSelectorScreen(Screen):
 			return True
 
 	def buildList(self, data, cover):
+		if self.isClosed():
+			return
 		self._coverList.append(((cover['id'], cover['rating'], cover['language'], self._tempDir + str(cover['id']) + '.jpg'),))
 		self['list'].setList(self._coverList)
 
 	def dataError(self, error):
 		print("[SerienRecorder] Cover download error = %s" % str(error))
+		if self.isClosed():
+			return
 		self['footer'].setText("Fehler beim Laden der Cover!")
 
 	def dataFinish(self, res):
+		if self.isClosed():
+			return
 		self['footer'].setText("Es wurden %d Cover gefunden" % self._numberOfCovers)
 
 	def keyOK(self):

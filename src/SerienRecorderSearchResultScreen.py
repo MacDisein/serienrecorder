@@ -1,7 +1,6 @@
 # coding=utf-8
 
 # This file contains the SerienRecoder Search Screen
-import threading
 
 from Screens.Screen import Screen
 from Screens.HelpMenu import HelpableScreen
@@ -15,6 +14,7 @@ from skin import parseColor
 
 from . import SerienRecorder
 from .SerienRecorderScreenHelpers import serienRecBaseScreen, updateMenuKeys, InitSkin, skinFactor
+from .SerienRecorderHelpers import runInThread, logFailure
 
 if fileExists("/usr/lib/enigma2/python/Plugins/SystemPlugins/Toolkit/NTIVirtualKeyBoard.pyo"):
 	from Plugins.SystemPlugins.Toolkit.NTIVirtualKeyBoard import NTIVirtualKeyBoard
@@ -34,6 +34,7 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		self.picload = ePicLoad()
 		self.serien_name = serien_name
 		self.resultlist = []
+		self.searchID = 0
 		self.markers = []
 		self.skin = None
 		self.displayTimer_conn = None
@@ -157,11 +158,25 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		if start == 0:
 			self.resultlist = []
 
-		searchResults = downloadSearchResults(self.serien_name, start)
-		searchResults.start()
-		searchResults.join()
+		self.loading = True
+		self.searchID += 1
+		searchID = self.searchID
 
-		self.results(searchResults.getData())
+		from .SerienRecorderSeriesServer import SeriesServer
+
+		def doSearch(serien_name):
+			return SeriesServer().doSearch(serien_name, start)
+
+		def onSearchFinished(resultlist):
+			# Ignore the results if the screen has been closed (all attributes are removed) or another search has been started
+			if getattr(self, 'searchID', None) == searchID:
+				self.results(resultlist)
+
+		def onSearchFailed(error):
+			print("[SerienRecorder] Suche fehlgeschlagen: %s" % str(error))
+			onSearchFinished(None)
+
+		runInThread(doSearch, self.serien_name).addCallbacks(onSearchFinished, onSearchFailed).addErrback(logFailure)
 
 	def results(self, resultlist):
 		if not resultlist:
@@ -308,16 +323,3 @@ class serienRecSearchResultScreen(serienRecBaseScreen, Screen, HelpableScreen):
 	def keyCancel(self):
 		self['title'].instance.setForegroundColor(parseColor("foreground"))
 		self.close()
-
-class downloadSearchResults(threading.Thread):
-	def __init__ (self, seriesName, startOffset):
-		threading.Thread.__init__(self)
-		self.seriesName = seriesName
-		self.startOffset = startOffset
-		self.searchResults = None
-	def run(self):
-		from .SerienRecorderSeriesServer import SeriesServer
-		self.searchResults = SeriesServer().doSearch(self.seriesName, self.startOffset)
-
-	def getData(self):
-		return self.searchResults

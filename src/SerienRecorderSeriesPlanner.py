@@ -1,35 +1,18 @@
 # coding=utf-8
 
 # This file contains the SerienRecoder Series Planner
-import threading, os, time, datetime
+import os, time, datetime
 from Components.config import config
 from Tools.Directories import fileExists
 
 from .SerienRecorderLogWriter import SRLogger
 from .SerienRecorderDatabase import SRDatabase
-from .SerienRecorderHelpers import STBHelpers, TimeHelpers, getDirname, toStr, PY2
+from .SerienRecorderHelpers import STBHelpers, TimeHelpers, getDirname, toStr, runInThread, PY2
 
 if PY2:
 	import cPickle as pickle
 else:
 	import pickle
-
-class downloadPlannerData(threading.Thread):
-	def __init__ (self, daypage, webChannels, seriesServer):
-		threading.Thread.__init__(self)
-		self.daypage = daypage
-		self.webChannels = webChannels
-		self.plannerData = None
-		self.seriesServer = seriesServer
-	def run(self):
-		try:
-			self.plannerData = self.seriesServer.doGetPlannerData(self.daypage, self.webChannels)
-		except:
-			SRLogger.writeLog("Fehler beim Abrufen und Verarbeiten der Serien-Planer Daten [%s]\n" % str(self.daypage), True)
-
-	def getData(self):
-		return self.daypage, self.plannerData
-
 
 class serienRecSeriesPlanner:
 	def __init__(self):
@@ -37,30 +20,28 @@ class serienRecSeriesPlanner:
 		self.database = SRDatabase(getDataBaseFilePath())
 
 	def updatePlannerData(self):
+		"""Generator for a CooperativeTask - downloads in worker threads, processes the data step by step."""
 		webChannels = self.database.getActiveChannels()
 		markers = self.database.getAllMarkerStatusForBoxID(config.plugins.serienRec.BoxID.value)
 
 		SRLogger.writeLog("\nLaden der Serien-Planer Daten gestartet ...", True)
 
-		downloadPlannerDataResults = []
 		plannerCacheSize = 2
 		from .SerienRecorderSeriesServer import SeriesServer
+		from twisted.internet.defer import DeferredList
 
 		seriesServer = SeriesServer()
-		for daypage in range(plannerCacheSize):
-			plannerData = downloadPlannerData(int(daypage), webChannels, seriesServer)
-			downloadPlannerDataResults.append(plannerData)
-			plannerData.start()
+		downloads = [runInThread(seriesServer.doGetPlannerData, daypage, webChannels) for daypage in range(plannerCacheSize)]
+		results = yield DeferredList(downloads, consumeErrors=True)
 
 		try:
-			for plannerDataThread in downloadPlannerDataResults:
-				plannerDataThread.join()
-				(daypage, plannerData) = plannerDataThread.getData()
-				if plannerData is None:
-					continue
-
-				self.processPlannerData(plannerData, markers, daypage)
-		except:
+			for daypage, (successful, plannerData) in enumerate(results):
+				if not successful:
+					SRLogger.writeLog("Fehler beim Abrufen und Verarbeiten der Serien-Planer Daten [%s]\n" % str(daypage), True)
+				elif plannerData:
+					yield self.processPlannerDataStepwise(plannerData, markers, daypage, [])
+		except Exception as e:
+			print("[SerienRecorder] Processing planner data failed: %s" % str(e))
 			SRLogger.writeLog("Fehler beim Abrufen oder Verarbeiten der Serien-Planer Daten")
 		SRLogger.writeLog("... Laden der Serien-Planer Daten beendet\n", True)
 
@@ -68,6 +49,13 @@ class serienRecSeriesPlanner:
 		if not data:
 			return None, [[]]
 
+		result = []
+		for _ in self.processPlannerDataStepwise(data, markers, daypage, result):
+			pass
+		return result[0]
+
+	def processPlannerDataStepwise(self, data, markers, daypage, result):
+		"""Generator which appends (headDate, daylist) to result - Python 2 generators can't return a value."""
 		daylist = [[]]
 
 		headDate = [data["date"]]
@@ -79,6 +67,7 @@ class serienRecSeriesPlanner:
 			timersByFSID.setdefault(timer[0], []).append(timer)
 
 		for event in data["events"]:
+			yield
 			aufnahme = False
 			# the planner data delivers the time as "HH:MM"
 			(start_h, start_m) = event["time"].split(":")[:2]
@@ -143,7 +132,7 @@ class serienRecSeriesPlanner:
 			cache.update({key: (headDate, daylist)})
 			self.writePlannerData(1, cache)
 
-		return headDate, daylist
+		result.append((headDate, daylist))
 
 	@staticmethod
 	def writePlannerData(plannerType, cache):

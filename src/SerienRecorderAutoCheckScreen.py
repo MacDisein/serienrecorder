@@ -66,14 +66,15 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		self.session = session
 		self.withTVPlanner = withTVPlanner
 		self.autoCheckRunning = False
+		self.abortRequested = False
 
 		self["actions"] = HelpableActionMap(self, "SerienRecorderActions", {
 			"left": (self.keyLeft, "Zur vorherigen Seite blättern"),
 			"right": (self.keyRight, "Zur nächsten Seite blättern"),
 			"up": (self.keyUp, "Zur vorherigen Seite blättern"),
 			"down": (self.keyDown, "Zur nächsten Seite blättern"),
-			"red": (self.keyCancel, "Zurück zur vorherigen Ansicht"),
-			"cancel": (self.keyCancel, "Zurück zur vorherigen Ansicht"),
+			"red": (self.keyRed, "Suchlauf abbrechen bzw. zurück zur vorherigen Ansicht"),
+			"cancel": (self.keyCancel, "Zurück zur vorherigen Ansicht (ein laufender Suchlauf wird fortgesetzt)"),
 			"menu": (self.recSetup, "Menü für globale Einstellungen öffnen"),
 			"3"	: (self.showProposalDB, "Liste der Serien/Staffel-Starts anzeigen"),
 			"6"		: (self.showConflicts, "Liste der Timer-Konflikte anzeigen"),
@@ -146,7 +147,10 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		# 	self.startCheck()
 
 	def askForExecute(self):
-		if config.plugins.serienRec.tvplaner.value:
+		if checkForRecordingInstance.isRunning():
+			# Show the progress of the running check only
+			self.startReadLogTimer(True)
+		elif config.plugins.serienRec.tvplaner.value:
 			self.session.openWithCallback(self.executeAutoCheck, MessageBox, "Bei 'ja' wird der Suchlauf für TV-Planer Timer gestartet, bei 'nein' wird ein voller Suchlauf durchgeführt.", MessageBox.TYPE_YESNO)
 		else:
 			self.session.openWithCallback(self.executeFullAutoCheck, MessageBox, "Soll ein Suchlauf für Timer gestartet werden?", MessageBox.TYPE_YESNO)
@@ -168,7 +172,10 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 		# Log Reload Timer
 		print("[SerienRecorder] startCheck timer")
 		checkForRecordingInstance.setAutoCheckFinished(False)
-		self.autoCheckRunning = False
+		self.startReadLogTimer(False)
+
+	def startReadLogTimer(self, autoCheckRunning):
+		self.autoCheckRunning = autoCheckRunning
 		if isDreamOS():
 			self.readLogTimer_conn = self.readLogTimer.timeout.connect(self.readLog)
 		else:
@@ -187,7 +194,10 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 				self.readLogTimer.stop()
 				self.readLogTimer = None
 			print("[SerienRecorder] update log reader stopped.")
-			self['title'].setText("Timer-Suchlauf abgeschlossen")
+			if self.abortRequested:
+				self['title'].setText("Timer-Suchlauf abgebrochen")
+			else:
+				self['title'].setText("Timer-Suchlauf abgeschlossen")
 
 			from .SerienRecorderLogWriter import SRLogger
 			self.logliste = []
@@ -206,9 +216,15 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			self.autoCheckRunning = False
 		else:
 			print("[SerienRecorder] waiting")
-			self.points += " ."
-			self['title'].setText("Suche nach neuen Timern läuft.%s" % self.points)
 			self.runAutoCheck()
+			if self.abortRequested:
+				return
+			progress = checkForRecordingInstance.getProgress()
+			if progress:
+				self['title'].setText("Suche nach neuen Timern läuft... (%s)" % progress)
+			else:
+				self.points += " ."
+				self['title'].setText("Suche nach neuen Timern läuft.%s" % self.points)
 
 	@staticmethod
 	def buildList(entry):
@@ -255,6 +271,14 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			self.readLogTimer_conn = None
 
 		self.stopDisplayTimer()
+
+	def keyRed(self):
+		if self.autoCheckRunning and checkForRecordingInstance.isRunning():
+			self.abortRequested = True
+			self['title'].setText("Suchlauf wird abgebrochen...")
+			checkForRecordingInstance.abort()
+		else:
+			self.close(True)
 
 	def keyCancel(self):
 		self.close(True)

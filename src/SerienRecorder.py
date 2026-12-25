@@ -18,7 +18,7 @@ try:
 except ImportError:
 	import json
 
-from .SerienRecorderHelpers import isDreamOS, toStr, STBHelpers, downloadFile
+from .SerienRecorderHelpers import isDreamOS, toStr, STBHelpers, downloadFile, runInThread
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderLogWriter import SRLogger
@@ -52,6 +52,14 @@ coverToShow = None
 startTimer = None
 startTimerConnection = None
 
+# Covers which are currently being downloaded (path => screen which wants to show the cover)
+coverRequests = {}
+# The cover for the selected list entry is requested as soon as the user stops scrolling
+COVER_DELAY = 200 # milliseconds
+delayedCover = None
+coverTimer = None
+coverTimerConnection = None
+
 #---------------------------------- Common Functions ------------------------------------------
 
 def getCover(self, serien_name, serien_fsid, auto_check=False, forceReload=False):
@@ -63,6 +71,10 @@ def getCover(self, serien_name, serien_fsid, auto_check=False, forceReload=False
 	jpg_serien_cover_path = "%s%s.jpg" % (config.plugins.serienRec.coverPath.value, serien_name)
 	png_serien_cover_path = "%s%s.png" % (config.plugins.serienRec.coverPath.value, serien_name)
 	fsid_serien_cover_path = "%s%s.jpg" % (config.plugins.serienRec.coverPath.value, serien_fsid)
+
+	global delayedCover
+	if self:
+		delayedCover = None
 
 	try:
 		if self and config.plugins.serienRec.showCover.value:
@@ -98,27 +110,74 @@ def getCover(self, serien_name, serien_fsid, auto_check=False, forceReload=False
 			if self and config.plugins.serienRec.showCover.value:
 				showCover(None, self, fsid_serien_cover_path)
 		elif serien_fsid and (config.plugins.serienRec.showCover.value or (config.plugins.serienRec.downloadCover.value and auto_check)):
-			try:
-				posterURL = SeriesServer().doGetCoverURL(0, serien_fsid)
-				#SRLogger.writeLog("Cover URL [%s] (%s) => %s" % (serien_name, serien_fsid, posterURL), True)
-				if posterURL:
-					downloadFile(posterURL, fsid_serien_cover_path).addCallback(showCover, self, fsid_serien_cover_path, False).addErrback(getCoverDataError, self, fsid_serien_cover_path)
-				else:
-					if config.plugins.serienRec.createPlaceholderCover.value:
-						open(fsid_serien_cover_path, "a").close()
-			except:
-				if config.plugins.serienRec.createPlaceholderCover.value:
-					open(fsid_serien_cover_path, "a").close()
-				getCoverDataError("failed", self, fsid_serien_cover_path)
+			if self and not auto_check and not forceReload:
+				delayedCover = (self, serien_fsid, fsid_serien_cover_path)
+				startCoverTimer()
+			else:
+				loadCover(self, serien_fsid, fsid_serien_cover_path)
 	except Exception as e:
 		print("Exception loading cover: %s [%s]" % (fsid_serien_cover_path, str(e)))
+
+def startCoverTimer():
+	global coverTimer, coverTimerConnection
+	if coverTimer is None:
+		coverTimer = eTimer()
+		if isDreamOS():
+			coverTimerConnection = coverTimer.timeout.connect(loadDelayedCover)
+		else:
+			coverTimer.callback.append(loadDelayedCover)
+	coverTimer.start(COVER_DELAY, True)
+
+def loadDelayedCover():
+	global delayedCover
+	if delayedCover:
+		(screen, serien_fsid, serien_cover_path) = delayedCover
+		delayedCover = None
+		# The components of a closed screen are removed
+		if screen:
+			loadCover(screen, serien_fsid, serien_cover_path)
+
+def loadCover(self, serien_fsid, serien_cover_path):
+	"""Downloads a cover without blocking the main thread - must be called from the main thread."""
+	if serien_cover_path in coverRequests:
+		# The cover is already being downloaded
+		if self:
+			coverRequests[serien_cover_path] = self
+		return
+	coverRequests[serien_cover_path] = self
+
+	def createPlaceholder():
+		if config.plugins.serienRec.createPlaceholderCover.value:
+			open(serien_cover_path, "a").close()
+
+	def getCoverURL():
+		return SeriesServer().doGetCoverURL(0, serien_fsid)
+
+	def onCoverURL(posterURL):
+		if posterURL:
+			return downloadFile(posterURL, serien_cover_path).addCallback(onCoverDownloaded)
+		createPlaceholder()
+
+	def onCoverURLFailed(error):
+		createPlaceholder()
+		return error
+
+	def onCoverDownloaded(data):
+		showCover(data, coverRequests.get(serien_cover_path), serien_cover_path, False)
+
+	def onFinished(result):
+		coverRequests.pop(serien_cover_path, None)
+		return result
+
+	runInThread(getCoverURL).addCallbacks(onCoverURL, onCoverURLFailed).addBoth(onFinished).addErrback(getCoverDataError, self, serien_cover_path)
 
 def getCoverDataError(error, self, serien_cover_path):
 	#SRLogger.writeLog("Datenfehler beim Laden des Covers für ' %s ': %s" % (serien_cover_path, str(error)), True)
 	print(error)
 
 def showCover(data, self, serien_cover_path, force_show=True):
-	if self is not None and config.plugins.serienRec.showCover.value:
+	# The screen could have been closed during the download
+	if self and 'cover' in self and self['cover'].instance is not None and config.plugins.serienRec.showCover.value:
 		if not force_show:
 			global coverToShow
 			if coverToShow == serien_cover_path:

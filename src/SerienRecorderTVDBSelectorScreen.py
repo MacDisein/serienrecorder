@@ -14,7 +14,7 @@ from twisted.internet import defer
 
 from Tools.Directories import fileExists
 
-from .SerienRecorderHelpers import PicLoader, toStr, downloadFile
+from .SerienRecorderHelpers import PicLoader, toStr, downloadFile, runInThread, logFailure
 
 import os
 
@@ -66,6 +66,7 @@ class TVDBSelectorScreen(Screen):
 		self._searchResultList = []
 		self._numberOfSearchResults = 0
 		self._searchTerm = ""
+		self._searchID = 0
 
 		if not os.path.exists(self._tempDir):
 			try:
@@ -97,33 +98,53 @@ class TVDBSelectorScreen(Screen):
 		self._numberOfSearchResults = 0
 		self._searchResultList = []
 		self._searchTerm = searchTerm
+		self._searchID += 1
+		searchID = self._searchID
 
 		self['list'].setList(self._searchResultList)
 		if self._series_list[self._selected_index].serien_alias and len(self._series_list[self._selected_index].serien_alias) > 0:
 			self['headline'].setText("%s (%s)" % (self._series_list[self._selected_index].serien_name, self._series_list[self._selected_index].serien_alias))
 		else:
 			self['headline'].setText(self._series_list[self._selected_index].serien_name)
-		
-		try:
-			from .SerienRecorderSeriesServer import SeriesServer
-			print("[SerienRecorder] Search TVDB series: " + str(self._searchTerm))
-			searchResults = SeriesServer().doSearchTVDBSeries(self._searchTerm)
-			if searchResults is not None:
-				self._numberOfSearchResults = len(searchResults)
-				print("[SerienRecorder] Number of search results found = " + str(self._numberOfSearchResults))
 
-				ds = defer.DeferredSemaphore(tokens=5)
-				downloads = [ds.run(self.download, searchResult).addCallback(self.buildList, searchResult).addErrback(self.downloadFailed, searchResult) for searchResult in searchResults]
-				defer.DeferredList(downloads).addErrback(self.dataError).addCallback(self.dataFinish)
-			else:
-				self['footer'].setText("Keine Cover gefunden!")
-		except:
+		from .SerienRecorderSeriesServer import SeriesServer
+		print("[SerienRecorder] Search TVDB series: " + str(self._searchTerm))
+
+		def searchTVDBSeries(term):
+			return SeriesServer().doSearchTVDBSeries(term)
+
+		runInThread(searchTVDBSeries, self._searchTerm).addCallbacks(self.downloadCovers, self.searchFailed, callbackArgs=(searchID,), errbackArgs=(searchID,)).addErrback(logFailure)
+
+	def isOutdated(self, searchID):
+		# All attributes are removed when the screen is closed
+		return getattr(self, '_searchID', None) != searchID
+
+	def searchFailed(self, error, searchID):
+		print("[SerienRecorder] TVDB search error = %s" % str(error))
+		if not self.isOutdated(searchID):
 			self['footer'].setText("Fehler bei der Suche nach Covern")
+
+	def downloadCovers(self, searchResults, searchID):
+		if self.isOutdated(searchID):
+			return
+
+		if searchResults is not None:
+			self._numberOfSearchResults = len(searchResults)
+			print("[SerienRecorder] Number of search results found = " + str(self._numberOfSearchResults))
+
+			ds = defer.DeferredSemaphore(tokens=5)
+			downloads = [ds.run(self.download, searchResult, searchID).addCallback(self.buildList, searchResult, searchID).addErrback(self.downloadFailed, searchResult, searchID) for searchResult in searchResults]
+			defer.DeferredList(downloads).addErrback(self.dataError, searchID).addCallback(self.dataFinish, searchID)
+		else:
+			self['footer'].setText("Keine Cover gefunden!")
 
 	def getCoverPath(self, searchResult):
 		return self._tempDir + str(searchResult['tvdb_id']) + '.jpg'
 
-	def download(self, searchResult):
+	def download(self, searchResult, searchID):
+		if self.isOutdated(searchID):
+			return None
+
 		path = self.getCoverPath(searchResult)
 		print("[SerienRecorder] Temp cover path = " + path)
 		if not fileExists(path):
@@ -132,7 +153,10 @@ class TVDBSelectorScreen(Screen):
 		else:
 			return True
 
-	def downloadFailed(self, error, searchResult):
+	def downloadFailed(self, error, searchResult, searchID):
+		if self.isOutdated(searchID):
+			return
+
 		# Remove a partial download, otherwise the cover would never be downloaded again
 		path = self.getCoverPath(searchResult)
 		try:
@@ -141,9 +165,12 @@ class TVDBSelectorScreen(Screen):
 		except OSError as e:
 			print("[SerienRecorder] Unvollständiges Cover kann nicht entfernt werden: %s" % str(e))
 
-		return self.buildList(None, searchResult)
+		return self.buildList(None, searchResult, searchID)
 
-	def buildList(self, data, searchResult):
+	def buildList(self, data, searchResult, searchID):
+		if self.isOutdated(searchID):
+			return
+
 		# The series server may return None for empty fields
 		name = searchResult.get('name') or ''
 		overview = searchResult.get('overview') or ''
@@ -156,11 +183,16 @@ class TVDBSelectorScreen(Screen):
 		self._searchResultList.append(((searchResult['tvdb_id'], searchResult.get('year'), name, overview, self.getCoverPath(searchResult)),))
 		self['list'].setList(self._searchResultList)
 
-	def dataError(self, error):
+	def dataError(self, error, searchID):
 		print("[SerienRecorder] Cover download error = %s" % str(error))
+		if self.isOutdated(searchID):
+			return
 		self['footer'].setText("Fehler beim Laden der Cover!")
 
-	def dataFinish(self, res):
+	def dataFinish(self, res, searchID):
+		if self.isOutdated(searchID):
+			return
+
 		self['footer'].setText("Es wurden %d Serien gefunden" % self._numberOfSearchResults)
 
 		# Select row

@@ -1,15 +1,15 @@
 ﻿# -*- coding: utf-8 -*-
 from twisted.internet import reactor
 from twisted.web import http, resource, server
-import threading
 
 from Components.config import config
 
 from Tools.Directories import fileExists
 
-from .SerienRecorderHelpers import decrypt, encrypt, STBHelpers, SRAPIVERSION, SRWEBAPPVERSION, toBinary, toStr
+from .SerienRecorderHelpers import decrypt, encrypt, STBHelpers, SRAPIVERSION, SRWEBAPPVERSION, toBinary, toStr, downloadFileBlocking, logFailure
 
 import json, os, time, re
+from contextlib import closing
 
 SERIENRECORDER_WEBINTERFACE_CHANGELOGPATH = '/usr/lib/enigma2/python/Plugins/Extensions/serienrecorder/web-data/Changelog.md'
 
@@ -136,9 +136,7 @@ class ApiBaseResource(resource.Resource):
 		req.setHeader('Access-Control-Allow-Origin', '*')
 		req.setHeader('Access-Control-Allow-Headers', 'content-type')
 		req.setHeader('Access-Control-Allow-Methods', 'POST, GET, OPTIONS')
-		req.write('')
-		req.finish()
-		return server.NOT_DONE_YET
+		return toBinary('')
 
 	def returnResult(self, req, status, data):
 		print("[SerienRecorder] ApiBaseResource (returnResult)")
@@ -155,9 +153,7 @@ class ApiBaseResource(resource.Resource):
 						'status' : status,
 						'payload' : data
 					},
-					sort_keys=True, 
-					indent=4, 
-					separators=(',', ': ')
+					separators=(',', ':')
 				))
 
 class ApiImageResource(resource.Resource):
@@ -166,47 +162,83 @@ class ApiImageResource(resource.Resource):
 		print(filepath)
 		req.setResponseCode(http.OK)
 		req.setHeader('Access-Control-Allow-Origin', '*')
-		req.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+		req.setHeader('Cache-Control', 'no-cache')
 		if filepath.endswith('.jpg'):
 			req.setHeader('Content-type', 'image/jpeg')
 		else:
 			req.setHeader('Content-type', 'image/png')
 
+		# The browser may keep the image but has to ask whether it is still up to date
+		statinfo = os.stat(filepath)
+		if req.setETag(toBinary('"%x-%x"' % (int(statinfo.st_mtime * 1000), statinfo.st_size))) is http.CACHED:
+			return toBinary('')
+
 		with open(filepath, 'rb') as filehandle:
 			return filehandle.read()
 
-class ApiBackgroundThread(threading.Thread):
-	def __init__(self, req, fnc):
-		threading.Thread.__init__(self)
-		self.__req = req
-		if hasattr(req, 'notifyFinish'):
-			req.notifyFinish().addErrback(self.connectionLost)
-		self.__stillAlive = True
-		self.__fnc = fnc
-		self.start()
+_apiThreadPool = None
 
-	def connectionLost(self, err):
-		self.__stillAlive = False
+def getApiThreadPool():
+	"""Slow web requests must not use up the threads of the reactor, which are needed by the screens too."""
+	global _apiThreadPool
+	if _apiThreadPool is None:
+		from twisted.python.threadpool import ThreadPool
+		_apiThreadPool = ThreadPool(0, 4, "SerienRecorderAPI")
+		_apiThreadPool.start()
+		reactor.addSystemEventTrigger('during', 'shutdown', _apiThreadPool.stop)
+	return _apiThreadPool
 
-	def run(self):
-		req = self.__req
-		ret = self.__fnc(req)
-		if self.__stillAlive and ret != server.NOT_DONE_YET:
-			def finishRequest():
-				req.write(ret)
+class ApiBackgroundMixin:
+	"""
+	Handles requests which have to wait for the network without blocking the user interface.
+
+	renderBackground() runs in a worker thread, it must neither use screens, timers nor other enigma2 objects.
+	finishBackground() runs in the main thread and returns the body of the response.
+	"""
+	def renderInBackground(self, req):
+		connection = {'lost': False}
+
+		def onConnectionLost(error):
+			connection['lost'] = True
+
+		def sendResponse(body):
+			if not connection['lost']:
+				if body:
+					req.write(body)
 				req.finish()
-			reactor.callFromThread(finishRequest)
 
-class ApiBackgroundingResource(ApiBaseResource, threading.Thread):
-	def render(self, req):
-		ApiBackgroundThread(req, self.renderBackground)
+		def onFailed(error):
+			print("[SerienRecorder] API request failed: %s" % error.getTraceback())
+			if not connection['lost']:
+				req.setResponseCode(http.INTERNAL_SERVER_ERROR)
+				req.setHeader('Content-type', 'application/json')
+				req.setHeader('Access-Control-Allow-Origin', '*')
+				return toBinary(json.dumps({'status': False, 'payload': None}))
+
+		req.notifyFinish().addErrback(onConnectionLost)
+
+		from twisted.python.runtime import platform
+		if platform.supportsThreads():
+			from twisted.internet.threads import deferToThreadPool
+			background = deferToThreadPool(reactor, getApiThreadPool(), self.renderBackground, req)
+		else:
+			from twisted.internet.defer import maybeDeferred
+			background = maybeDeferred(self.renderBackground, req)
+
+		background.addCallback(lambda result: self.finishBackground(req, result)).addErrback(onFailed).addCallback(sendResponse).addErrback(logFailure)
 		return server.NOT_DONE_YET
 
 	def renderBackground(self, req):
-		pass
+		raise NotImplementedError()
 
-class ApiGetCoverResource(ApiImageResource):
+	def finishBackground(self, req, result):
+		return result
+
+class ApiGetCoverResource(ApiBackgroundMixin, ApiImageResource):
 	def render_GET(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetCover")
 		print(req.args)
 
@@ -222,11 +254,11 @@ class ApiGetCoverResource(ApiImageResource):
 			try:
 				posterURL = SeriesServer().doGetCoverURL(0, fs_id)
 				if posterURL:
-					import requests
-					response = requests.get(posterURL, timeout=10)
-					if response.status_code == 200:
-						with open(cover_file_path, 'wb') as f:
-							f.write(response.content)
+					from requests import HTTPError
+					try:
+						downloadFileBlocking(posterURL, cover_file_path)
+					except HTTPError as e:
+						print("[SerienRecorder] ApiGetCover: %s" % str(e))
 				else:
 					if config.plugins.serienRec.createPlaceholderCover.value:
 						open(cover_file_path, "a").close()
@@ -271,8 +303,11 @@ class ApiGetPiconResource(ApiImageResource):
 	def returnFilename(result, filename):
 		return filename
 
-class ApiGetTVDBCoverResource(ApiBaseResource):
+class ApiGetTVDBCoverResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetTVDBCover")
 		print(req.args)
 
@@ -287,8 +322,13 @@ class ApiGetTVDBCoverResource(ApiBaseResource):
 
 		return self.returnResult(req, True, posterURL)
 
-class ApiGetTVDBCoversResource(ApiBaseResource):
+class ApiGetTVDBCoversResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderScreenHelpers
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetTVDBCovers")
 		print(req.args)
 		wl_id = toStr(req.args[toBinary("wlid")][0])
@@ -312,8 +352,11 @@ class ApiGetTVDBCoversResource(ApiBaseResource):
 
 		return self.returnResult(req, True, data)
 
-class ApiSetTVDBCoverResource(ApiBaseResource):
+class ApiSetTVDBCoverResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_POST(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiSetTVDBCover")
 		print(req.content.getvalue())
 		data = json.loads(req.content.getvalue())
@@ -321,21 +364,18 @@ class ApiSetTVDBCoverResource(ApiBaseResource):
 		result = True
 		targetPath = "%s%s.jpg" % (config.plugins.serienRec.coverPath.value, data['fsid'])
 
-		import requests
 		try:
-			response = requests.get(data['url'].encode('utf-8'), timeout=10)
-			if response.status_code == 200:
-				with open(targetPath, 'wb') as f:
-					f.write(response.content)
-			else:
-				result = False
+			downloadFileBlocking(data['url'].encode('utf-8'), targetPath)
 		except Exception as e:
 			print("[SerienRecorder] ApiSetTVDBCover: %s" % str(e))
 			result = False
 		return self.returnResult(req, True, result)
 
-class ApiSetTVDBIDResource(ApiBaseResource):
+class ApiSetTVDBIDResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_POST(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiSetTVDBID")
 		print(req.content.getvalue())
 		data = json.loads(req.content.getvalue())
@@ -345,8 +385,11 @@ class ApiSetTVDBIDResource(ApiBaseResource):
 
 		return self.returnResult(req, True, True)
 
-class ApiSearchTVDBIDResource(ApiBaseResource):
+class ApiSearchTVDBIDResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiSearchTVDBID")
 		print(req.args)
 		search_term = toStr(req.args[toBinary("searchterm")][0])
@@ -356,8 +399,13 @@ class ApiSearchTVDBIDResource(ApiBaseResource):
 
 		return self.returnResult(req, True, search_results)
 
-class ApiGetTVDBUrlResource(ApiBaseResource):
+class ApiGetTVDBUrlResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderScreenHelpers
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetTVDBUrl")
 		print(req.args)
 		wl_id = toStr(req.args[toBinary("wlid")][0])
@@ -453,16 +501,19 @@ class ApiDeleteMarkerResource(ApiBaseResource):
 			result = True
 		return self.returnResult(req, result, None)
 
-class ApiUpdateMarkersResource(ApiBaseResource):
+class ApiUpdateMarkersResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_POST(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiUpdateMarkers")
 		print(req.content.getvalue())
 
 		from .SerienRecorderDatabase import SRDatabase
 		from .SerienRecorder import serienRecDataBaseFilePath
 		
-		database = SRDatabase(serienRecDataBaseFilePath)
-		updatedMarkers = database.updateSeriesMarker(True)
+		with closing(SRDatabase(serienRecDataBaseFilePath)) as database:
+			updatedMarkers = database.updateSeriesMarker(True)
 		
 		return self.returnResult(req, True, updatedMarkers)
 	
@@ -1266,12 +1317,16 @@ class ApiResetSettingsResource(ApiBaseResource):
 		resetSettings()
 		return self.returnResult(req, True, True)
 
-class ApiGetTransmissionsResource(ApiBaseResource):
+class ApiGetTransmissionsResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderTransmissionsScreen
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetTransmissions")
 		print(req.args)
 
-		transmission_data = []
 		wl_id = toStr(req.args[toBinary("wlid")][0])
 		fs_id = toStr(req.args[toBinary("fsid")][0])
 		filterMode = int(req.args[toBinary("filterMode")][0])
@@ -1279,23 +1334,31 @@ class ApiGetTransmissionsResource(ApiBaseResource):
 		from .SerienRecorderSeriesServer import SeriesServer
 		from .SerienRecorderDatabase import SRDatabase
 		from .SerienRecorder import serienRecDataBaseFilePath
-		database = SRDatabase(serienRecDataBaseFilePath)
+		with closing(SRDatabase(serienRecDataBaseFilePath)) as database:
 
-		if filterMode == 0:
-			webChannels = []
-		elif filterMode == 1:
-			webChannels = database.getActiveChannels()
-		else:
-			webChannels = database.getMarkerChannels(fs_id)
+			if filterMode == 0:
+				webChannels = []
+			elif filterMode == 1:
+				webChannels = database.getActiveChannels()
+			else:
+				webChannels = database.getMarkerChannels(fs_id)
 
 		try:
-			transmissions = SeriesServer().doGetTransmissions(wl_id, 0, webChannels)
+			return SeriesServer().doGetTransmissions(wl_id, 0, webChannels)
 		except:
-			transmissions = None
+			return None
+
+	def finishBackground(self, req, transmissions):
+		# The recordings on the HDD are searched with enigma2 functions, which must be called in the main thread
+		transmission_data = []
 
 		if transmissions:
+			from .SerienRecorderDatabase import SRDatabase
+			from .SerienRecorder import serienRecDataBaseFilePath
 			from .SerienRecorderTransmissionsScreen import serienRecSendeTermine
 
+			fs_id = toStr(req.args[toBinary("fsid")][0])
+			database = SRDatabase(serienRecDataBaseFilePath)
 			addedEpisodes = database.getTimerForSeries(fs_id, False)
 			filteredTransmissions = serienRecSendeTermine.getFilteredTransmissions(transmissions, addedEpisodes, database, fs_id)
 
@@ -1319,8 +1382,11 @@ class ApiGetTransmissionsResource(ApiBaseResource):
 
 		return self.returnResult(req, True, data)
 
-class ApiSearchSeriesResource(ApiBaseResource):
+class ApiSearchSeriesResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiSearchSeries")
 		print(req.args)
 
@@ -1329,13 +1395,10 @@ class ApiSearchSeriesResource(ApiBaseResource):
 		start = int(req.args[toBinary("start")][0])
 
 		if len(search_term) > 0:
-			from .SerienRecorderSearchResultScreen import downloadSearchResults
-			searchResults = downloadSearchResults(search_term, start)
-			searchResults.start()
-			searchResults.join()
+			from .SerienRecorderSeriesServer import SeriesServer
 
 			items = []
-			(startOffset, moreResults, searchResults) = searchResults.getData()
+			(startOffset, moreResults, searchResults) = SeriesServer().doSearch(search_term, start)
 			for item in searchResults:
 				items.append({
 					'name': item[0],
@@ -1355,7 +1418,10 @@ class ApiSearchSeriesResource(ApiBaseResource):
 
 		return self.returnResult( req, True, data )
 
-class ApiSearchEventsResource(ApiBackgroundingResource):
+class ApiSearchEventsResource(ApiBackgroundMixin, ApiBaseResource):
+	def render(self, req):
+		return self.renderInBackground(req)
+
 	def renderBackground(self, req):
 		print("[SerienRecorder] ApiSearchEvents")
 		print(req.args)
@@ -1539,8 +1605,13 @@ class ApiRemoveAllChannelsResource(ApiBaseResource):
 
 		return self.returnResult(req, True, True)
 
-class ApiUpdateChannelsResource(ApiBaseResource):
+class ApiUpdateChannelsResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_POST(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderChannelScreen
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiUpdateChannels")
 		print(req.content.getvalue())
 
@@ -1556,29 +1627,29 @@ class ApiUpdateChannelsResource(ApiBaseResource):
 			from .SerienRecorderLogWriter import SRLogger
 
 			webChannelList.sort(key=lambda x: x.lower())
-			database = SRDatabase(serienRecDataBaseFilePath)
+			with closing(SRDatabase(serienRecDataBaseFilePath)) as database:
 
-			dbChannels = database.getChannelPairs()
-			(newWebChannels, removedWebChannels) = serienRecMainChannelEdit.getMissingWebChannels(webChannelList, dbChannels)
+				dbChannels = database.getChannelPairs()
+				(newWebChannels, removedWebChannels) = serienRecMainChannelEdit.getMissingWebChannels(webChannelList, dbChannels)
 
-			# Delete remove channels
-			if removedWebChannels:
-				SRLogger.writeLog("Folgende Sender wurden bei Wunschliste nicht mehr gefunden, die Zuordnung im SerienRecorder wurde gelöscht:\n" + "\n".join(removedWebChannels), True)
-				for webChannel in removedWebChannels:
-					database.removeChannel(webChannel)
+				# Delete remove channels
+				if removedWebChannels:
+					SRLogger.writeLog("Folgende Sender wurden bei Wunschliste nicht mehr gefunden, die Zuordnung im SerienRecorder wurde gelöscht:\n" + "\n".join(removedWebChannels), True)
+					for webChannel in removedWebChannels:
+						database.removeChannel(webChannel)
 
-			if not newWebChannels:
-				SRLogger.writeLog("Es wurden keine neuen Sender bei Wunschliste gefunden.")
-			else:
-				newChannelsMessage = "Folgende Sender wurden neu bei Wunschliste gefunden:\n" + "\n".join(newWebChannels)
-				SRLogger.writeLog(newChannelsMessage, True)
-				channels = []
-				for webChannel in newWebChannels:
-					channels.append((webChannel, "", "", 0))
-				database.addChannels(channels)
+				if not newWebChannels:
+					SRLogger.writeLog("Es wurden keine neuen Sender bei Wunschliste gefunden.")
+				else:
+					newChannelsMessage = "Folgende Sender wurden neu bei Wunschliste gefunden:\n" + "\n".join(newWebChannels)
+					SRLogger.writeLog(newChannelsMessage, True)
+					channels = []
+					for webChannel in newWebChannels:
+						channels.append((webChannel, "", "", 0))
+					database.addChannels(channels)
 
-			#database.removeAllChannels()
-			database.setChannelListLastUpdate()
+				#database.removeAllChannels()
+				database.setChannelListLastUpdate()
 
 		return self.returnResult(req, True, { 'new': newWebChannels, 'removed': removedWebChannels})
 
@@ -1756,8 +1827,11 @@ class ApiCreateTimerResource(ApiBaseResource):
 		return self.returnResult(req, True, { 'activatedTimer': activatedTimer, 'deactivatedTimer': deactivatedTimer })
 
 
-class ApiGetSeriesInfoResource(ApiBaseResource):
+class ApiGetSeriesInfoResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetSeriesInfo")
 		print(req.args)
 
@@ -1789,10 +1863,22 @@ class ApiExecuteAutoCheckResource(ApiBaseResource):
 		data = json.loads(req.content.getvalue())
 		from .SerienRecorderCheckForRecording import checkForRecordingInstance
 
-		checkForRecordingInstance.setAutoCheckFinished(False)
+		connection = {'lost': False}
+
+		def onConnectionLost(error):
+			connection['lost'] = True
+
+		def onCheckFinished(result):
+			if not connection['lost']:
+				req.write(self.returnResult(req, True, None))
+				req.finish()
+
+		req.notifyFinish().addErrback(onConnectionLost)
+		# The response is sent at the end of the check. If a check is already running, its end is awaited
+		checkForRecordingInstance.whenFinished().addCallback(onCheckFinished).addErrback(logFailure)
 		checkForRecordingInstance.initialize(None, True, data['withTVPlanner'])
 
-		return self.returnResult(req, True, None)
+		return server.NOT_DONE_YET
 
 
 class ApiGetLogResource(ApiBaseResource):
@@ -1812,8 +1898,13 @@ class ApiGetLogResource(ApiBaseResource):
 			
 		return self.returnResult(req, True, data)
 
-class ApiGetInfoResource(ApiBaseResource):
+class ApiGetInfoResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderChannelScreen
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiGetInfo")
 		print(req.args)
 
@@ -1822,19 +1913,19 @@ class ApiGetInfoResource(ApiBaseResource):
 		from .SerienRecorderHelpers import STBHelpers
 		from .SerienRecorderChannelScreen import checkChannelListTimelineness
 
-		database = SRDatabase(serienRecDataBaseFilePath)
-		channelListUpToDate = checkChannelListTimelineness(database)
-		markerLastUpdate = database.getMarkerLastUpdate()
+		with closing(SRDatabase(serienRecDataBaseFilePath)) as database:
+			channelListUpToDate = checkChannelListTimelineness(database)
+			markerLastUpdate = database.getMarkerLastUpdate()
 
-		data = {
-			'stbType': STBHelpers.getSTBType(),
-			'image': STBHelpers.getImageVersionString(),
-			'srVersion': config.plugins.serienRec.showversion.value,
-			'dbVersion': str(database.getVersion()),
-			'apiVersion': SRAPIVERSION,
-			'channelListeUpToDate': bool(channelListUpToDate),
-			'markerLastUpdate': int(markerLastUpdate)
-		}
+			data = {
+				'stbType': STBHelpers.getSTBType(),
+				'image': STBHelpers.getImageVersionString(),
+				'srVersion': config.plugins.serienRec.showversion.value,
+				'dbVersion': str(database.getVersion()),
+				'apiVersion': SRAPIVERSION,
+				'channelListeUpToDate': bool(channelListUpToDate),
+				'markerLastUpdate': int(markerLastUpdate)
+			}
 		return self.returnResult(req, True, data)
 
 class ApiGetChangelogResource(ApiBaseResource):
@@ -1857,8 +1948,13 @@ class ApiRemoveChangelogResource(ApiBaseResource):
 
 		return self.returnResult(req, True, True)
 
-class ApiCheckForUpdateResource(ApiBaseResource):
+class ApiCheckForUpdateResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_GET(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderUpdateScreen
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiCheckForUpdate")
 		print(req.args)
 
@@ -1866,8 +1962,13 @@ class ApiCheckForUpdateResource(ApiBaseResource):
 		webapp_assets = checkGitHubUpdate.checkForWebinterfaceUpdate()
 		return self.returnResult(req, True, webapp_assets)
 
-class ApiInstallUpdateResource(ApiBaseResource):
+class ApiInstallUpdateResource(ApiBackgroundMixin, ApiBaseResource):
 	def render_POST(self, req):
+		# Screens must be imported in the main thread
+		from . import SerienRecorderUpdateScreen
+		return self.renderInBackground(req)
+
+	def renderBackground(self, req):
 		print("[SerienRecorder] ApiInstallUpdate")
 		print(req.content.getvalue())
 

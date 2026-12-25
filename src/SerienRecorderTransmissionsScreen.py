@@ -16,7 +16,7 @@ from skin import parseColor
 from .SerienRecorderScreenHelpers import serienRecBaseScreen, InitSkin, skinFactor
 from .SerienRecorder import serienRecDataBaseFilePath
 
-from .SerienRecorderHelpers import STBHelpers, getDirname
+from .SerienRecorderHelpers import STBHelpers, getDirname, runInThread, logFailure
 from .SerienRecorderDatabase import SRDatabase
 from .SerienRecorderSeriesServer import SeriesServer
 from .SerienRecorderLogWriter import SRLogger
@@ -83,6 +83,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 
 		self.sendetermine_list = []
 		self.loading = True
+		self.requestID = 0
 
 		self.onLayoutFinish.append(self.searchEvents)
 		self.onClose.append(self.__onClose)
@@ -176,23 +177,38 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 			return self.database.getActiveChannels()
 		return self.database.getMarkerChannels(self.seriesFSID)
 
-	def fetchTransmissions(self):
-		try:
-			return SeriesServer().doGetTransmissions(self.seriesWLID, 0, self.getWebChannelsForFilter())
-		except:
-			return None
+	def loadTransmissions(self):
+		self.loading = True
+		self.requestID += 1
+		requestID = self.requestID
+
+		# The database connection must be used in the main thread only
+		webChannels = self.getWebChannelsForFilter()
+
+		def fetchTransmissions(seriesWLID):
+			return SeriesServer().doGetTransmissions(seriesWLID, 0, webChannels)
+
+		def onTransmissionsLoaded(transmissions):
+			# Ignore the result if the screen has been closed (all attributes are removed) or the filter has been changed
+			if getattr(self, 'requestID', None) == requestID:
+				self.resultsEvents(transmissions)
+
+		def onLoadingFailed(error):
+			print("[SerienRecorder] Fehler beim Abrufen der Termine: %s" % str(error))
+			onTransmissionsLoaded(None)
+
+		runInThread(fetchTransmissions, self.seriesWLID).addCallbacks(onTransmissionsLoaded, onLoadingFailed).addErrback(logFailure)
 
 	def searchEvents(self, result=None):
 		self['title'].setText("Suche ' %s '" % self.seriesName)
 		print("[SerienRecorder] suche ' %s '" % self.seriesName)
 
-		transmissions = None
 		if self.seriesWLID and self.seriesWLID != 0:
 			from .SerienRecorder import getCover
 			getCover(self, self.seriesName, self.seriesFSID)
-			transmissions = self.fetchTransmissions()
-
-		self.resultsEvents(transmissions)
+			self.loadTransmissions()
+		else:
+			self.resultsEvents(None)
 
 	@staticmethod
 	def getFilteredTransmissions(transmissions, addedEpisodes, database, seriesFSID):
@@ -260,6 +276,8 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 	def resultsEvents(self, transmissions):
 		if transmissions is None:
 			self['title'].setText("Fehler beim Abrufen der Termine für ' %s '" % self.seriesName)
+			# A list which is still displayed can be used furthermore
+			self.loading = len(self.sendetermine_list) == 0
 			return
 		self.sendetermine_list = []
 
@@ -706,7 +724,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		print("[SerienRecorder] suche ' %s '" % self.seriesName)
 		self['title'].setText("Suche ' %s '" % self.seriesName)
 
-		self.resultsEvents(self.fetchTransmissions())
+		self.loadTransmissions()
 
 	def keyBlue(self):
 		from .SerienRecorderTimerListScreen import serienRecTimerListScreen

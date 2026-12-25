@@ -11,7 +11,7 @@ from Screens.ChannelSelection import service_types_tv
 
 from Tools.Directories import pathExists, fileExists, SCOPE_SKIN, resolveFilename
 
-import datetime, itertools, os, re, sys, time, shutil
+import datetime, itertools, os, re, sys, time, shutil, traceback, types
 
 # ----------------------------------------------------------------------------------------------------------------------
 #
@@ -49,6 +49,120 @@ def toStr(s):
 		return s.decode("utf-8")
 	return s
 
+def runInThread(fnc, *args, **kwargs):
+	"""
+	Runs a blocking function in a worker thread and returns a Deferred, the callbacks are called in the main thread.
+
+	The function must neither use screens, timers or other enigma2 objects nor a database connection
+	of the main thread.
+	"""
+	import twisted.python.runtime
+	if twisted.python.runtime.platform.supportsThreads():
+		from twisted.internet.threads import deferToThread
+		return deferToThread(fnc, *args, **kwargs)
+
+	from twisted.internet.defer import maybeDeferred
+	return maybeDeferred(fnc, *args, **kwargs)
+
+
+def logFailure(failure):
+	"""Errback which writes the traceback to the debug log."""
+	failure.printTraceback()
+
+
+class TaskAborted(Exception):
+	pass
+
+
+class CooperativeTask:
+	"""
+	Runs a generator in small steps in the main thread, so that the user interface stays responsive.
+
+	The generator can yield
+	- None: other events may be processed now
+	- a Deferred: the generator continues with its result as soon as it is available
+	- another generator: it is processed completely before the current one continues
+	"""
+	MAX_STEP_TIME = 0.03	# seconds
+	PAUSE = 10				# milliseconds
+
+	def __init__(self, generator, onFinished, onFailed):
+		self._generators = [generator]
+		self._onFinished = onFinished
+		self._onFailed = onFailed
+		self._value = None
+		self._error = None
+		self._aborted = False
+		self._timer = eTimer()
+		self._timerConnection = None
+		if isDreamOS():
+			self._timerConnection = self._timer.timeout.connect(self._step)
+		else:
+			self._timer.callback.append(self._step)
+
+	def start(self):
+		self._step()
+
+	def abort(self):
+		"""The task is aborted at the next yield, a running Deferred is awaited first."""
+		self._aborted = True
+
+	def _continue(self, value=None, error=None):
+		self._value = value
+		self._error = error
+		self._timer.start(self.PAUSE, True)
+
+	def _onResult(self, result):
+		self._continue(result)
+
+	def _onError(self, failure):
+		self._continue(None, failure.value)
+
+	def _step(self):
+		from twisted.internet.defer import Deferred
+
+		startTime = time.time()
+		while True:
+			if self._aborted:
+				while self._generators:
+					self._generators.pop().close()
+				self._onFailed(TaskAborted())
+				return
+
+			value, error = self._value, self._error
+			self._value = self._error = None
+			try:
+				if error is not None:
+					result = self._generators[-1].throw(error)
+				else:
+					result = self._generators[-1].send(value)
+			except StopIteration:
+				self._generators.pop()
+				if not self._generators:
+					self._onFinished()
+					return
+				result = None
+			except Exception as e:
+				self._generators.pop()
+				if not self._generators:
+					traceback.print_exc()
+					self._onFailed(e)
+					return
+				self._error = e
+				continue
+
+			if isinstance(result, types.GeneratorType):
+				self._generators.append(result)
+			elif isinstance(result, Deferred):
+				result.addCallbacks(self._onResult, self._onError)
+				return
+
+			# The elapsed time is negative if the clock of the box has been changed
+			if not 0 <= time.time() - startTime < self.MAX_STEP_TIME:
+				self._timer.start(self.PAUSE, True)
+				return
+
+
 # Used to build unique names for temporary download files
 downloadCounter = itertools.count(1)
 
@@ -69,6 +183,16 @@ def downloadWithRequests(url, path):
 			raise IOError("Incomplete download of %s" % toStr(url))
 	finally:
 		response.close()
+
+def downloadFileBlocking(url, path):
+	"""Blocking variant of downloadFile - must not be called from the main thread."""
+	tempPath = "%s.%d.part" % (path, next(downloadCounter))
+	try:
+		downloadWithRequests(url, tempPath)
+		os.rename(tempPath, path)
+	finally:
+		if os.path.exists(tempPath):
+			os.remove(tempPath)
 
 def downloadFile(url, path, tempPath=None):
 	"""

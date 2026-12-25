@@ -35,8 +35,10 @@ def getStatusPixmap(status):
 	return pixmap
 
 def checkChannelListTimelineness(database):
+	return isChannelListUpToDate(database, SeriesServer.getChannelListLastUpdate())
+
+def isChannelListUpToDate(database, remoteChannelListLastUpdated):
 	channelListUpToDate = True
-	remoteChannelListLastUpdated = SeriesServer.getChannelListLastUpdate()
 	if remoteChannelListLastUpdated:
 		localChannelListLastUpdated = database.getChannelListLastUpdate()
 		if 0 < int(localChannelListLastUpdated) < int(remoteChannelListLastUpdated):
