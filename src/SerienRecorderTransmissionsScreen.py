@@ -216,6 +216,8 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		filteredTransmissions = []
 		# build unique dir list by season
 		dirList = {}
+		# contents of the recording directories
+		directories = {}
 		# build unique margins
 		marginList = {}
 
@@ -248,7 +250,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 					dirList[season] = getDirname(database, seriesName, seriesFSID, season)
 
 				titleArg = getEpisodeMatchArgs(episode, season, title)[2]
-				bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirList[season][0], seasonEpisodeString, seriesName, True, titleArg) > 0
+				bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirList[season][0], seasonEpisodeString, seriesName, True, titleArg, directories) > 0
 
 			if bereits_vorhanden:
 				addedType = 1
@@ -561,6 +563,8 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 		vpsByChannel = {}
 		autoAdjustByChannel = {}
 		dirNames = {}
+		# contents of the recording directories
+		directories = {}
 
 		for serien_name, sender, start_unixtime, end_unixtime, staffel, episode, title, status, addedType, seasonAllowed  in sendetermine:
 			if int(status) == 1:
@@ -605,7 +609,7 @@ class serienRecSendeTermine(serienRecBaseScreen, Screen, HelpableScreen):
 				else:
 					# überprüft anhand des Seriennamen, Season und Episode ob, die Serie bereits auf der HDD existiert
 					bereits_vorhanden = database.getNumberOfTimers(fsid, staffelArg, episodeArg, titleArg, searchOnlyActiveTimers=True)
-					bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, titleArg)
+					bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, titleArg, directories)
 
 					if (bereits_vorhanden >= NoOfRecords) or (bereits_vorhanden_HDD >= NoOfRecords):
 						timerExists = True

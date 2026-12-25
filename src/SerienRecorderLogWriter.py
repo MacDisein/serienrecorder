@@ -7,7 +7,7 @@ from Screens.MessageBox import MessageBox
 from Tools import Notifications
 from Tools.Directories import fileExists
 
-import os, shutil, datetime, time
+import os, shutil, datetime, time, threading
 
 SERIENRECORDER_LOGFILENAME = "SerienRecorder.log"
 SERIENRECORDER_LONG_LOGFILENAME = "SerienRecorder_%s%s%s%s%s.log"
@@ -25,22 +25,69 @@ LOG_TYPE_SETTINGS = {
 }
 
 class SRLogger:
+	# While a check is running the entries are collected and written to the file at the latest after this time (in seconds)
+	FLUSH_INTERVAL = 2
+
+	# writeLog() can be called from worker threads
+	_lock = threading.RLock()
+	_entries = []
+	_flushTask = None
+
 	def __init__(self):
 		pass
 
 	@classmethod
-	def _appendLogLine(cls, logFile, line):
-		# The log file is opened only once per log entry, if the configured path isn't writable the default path is used
+	def startBuffering(cls):
+		"""Collects the log entries instead of opening the file for every line - main thread only."""
+		if cls._flushTask is None:
+			from twisted.internet.task import LoopingCall
+			cls._flushTask = LoopingCall(cls.flush)
+			cls._flushTask.start(cls.FLUSH_INTERVAL, now=False)
+
+	@classmethod
+	def stopBuffering(cls):
+		if cls._flushTask is not None:
+			cls._flushTask.stop()
+			cls._flushTask = None
+		cls.flush()
+
+	@classmethod
+	def flush(cls):
+		"""Writes the collected entries - has to be called before the log file is read, copied or moved."""
+		with cls._lock:
+			while cls._entries:
+				# The path can be changed in the settings while entries are waiting
+				logFile = cls._entries[0][0]
+				lines = []
+				while cls._entries and cls._entries[0][0] == logFile:
+					lines.append(cls._entries.pop(0)[1])
+				try:
+					cls._writeLines(logFile, lines)
+				except Exception as e:
+					print("[SerienRecorder] Error while writing to log file [%s]" % str(e))
+
+	@classmethod
+	def _writeLines(cls, logFile, lines):
+		# If the configured path isn't writable the default path is used
 		try:
 			writeLogFile = open(logFile, 'a')
 		except (IOError, OSError):
 			writeLogFile = open(cls.getDefaultLogFilePath(), 'a')
 		try:
-			writeLogFile.write(line)
-		except Exception as e:
-			print("[SerienRecorder] Error while writing to log file [%s]" % str(e))
+			for line in lines:
+				try:
+					writeLogFile.write(line)
+				except Exception as e:
+					print("[SerienRecorder] Error while writing to log file [%s]" % str(e))
 		finally:
 			writeLogFile.close()
+
+	@classmethod
+	def _appendLogLine(cls, logFile, line):
+		with cls._lock:
+			cls._entries.append((logFile, line))
+			if cls._flushTask is None:
+				cls.flush()
 
 	@classmethod
 	def writeLog(cls, text, forceWrite=False):
@@ -95,6 +142,7 @@ class SRLogger:
 
 	@classmethod
 	def reset(cls):
+		cls.flush()
 		log_filepath = SRLogger.getLogFilePath()
 
 		if not config.plugins.serienRec.longLogFileName.value:
@@ -115,6 +163,7 @@ class SRLogger:
 
 	@classmethod
 	def backup(cls):
+		cls.flush()
 		if config.plugins.serienRec.longLogFileName.value:
 			lt = time.localtime()
 			log_filepath = SRLogger.getLogFilePath()

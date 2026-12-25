@@ -402,6 +402,7 @@ def createBackup(isManualAutoCheck):
 				from .SerienRecorderDatabase import SRDatabase
 				database = SRDatabase(getDataBaseFilePath())
 				database.backup(backup_path)
+			SRLogger.flush()
 			if fileExists(SRLogger.getLogFilePath()):
 				shutil.copy(SRLogger.getLogFilePath(), backup_path)
 			if fileExists("/etc/enigma2/timers.xml"):
@@ -465,6 +466,7 @@ def createCompressedBackup(isManualAutoCheck):
 					database.backup("/tmp/")
 					tar.add(database_backup_filepath, arcname=getDataBaseFilePath())
 					os.remove(database_backup_filepath)
+				SRLogger.flush()
 				if fileExists(SRLogger.getLogFilePath()):
 					tar.add(SRLogger.getLogFilePath())
 				if fileExists("/etc/enigma2/timers.xml"):
@@ -640,6 +642,9 @@ class TimeHelpers:
 #
 # ----------------------------------------------------------------------------------------------------------------------
 
+# Trailing episode number in event names, e.g. (1/6)
+EPG_EVENT_NAME_REGEX = re.compile(r"\(\d+/?\d*\)$", re.IGNORECASE)
+
 class STBHelpers:
 
 	def __init__(self):
@@ -709,11 +714,12 @@ class STBHelpers:
 
 		epgmatches = []
 		epgcache = eEPGCache.getInstance()
-		query = ['ITBDS', (channelref, 0, int(starttime) - epg_timespan, -1)]
-		allevents = epgcache.lookupEvent(query) or []
+		# Request only the events within the search range (in minutes) instead of the complete EPG of the channel
+		allevents = epgcache.lookupEvent(['ITBDS', (channelref, 0, int(starttime) - epg_timespan, 2 * int(cls.getEPGTimeSpan()) + 1)]) or []
+		# The caller has to know if there are any later events for this channel
+		noEventsFound = not allevents and not epgcache.lookupEvent(['I', (channelref, 0, int(starttime) - epg_timespan, -1)])
 
-		import re
-		regex = re.compile(r"\(\d+/?\d*\)$", re.IGNORECASE)
+		regex = EPG_EVENT_NAME_REGEX
 		normalized_title = regex.sub("", title.lower().replace(" ", ""))
 		normalized_epg_title = regex.sub("", epg_title.lower().replace(" ", ""))
 
@@ -727,8 +733,6 @@ class STBHelpers:
 			normalized_name = regex.sub("", name.lower().replace(" ", ""))
 
 			nameMatch = False
-			begin_str = time.strftime("%d.%m.%Y - %H:%M", time.localtime(int(begin)))
-			print("[SerienRecorder] getEPGEvent: (%s): [%s (%s)] (%s) [%s]/[%s] == [%s] (%s)" % (str(eit), begin_str, str(begin), str(event_duration), normalized_title, normalized_epg_title, normalized_name, shortdesc))
 			if normalized_name == normalized_title or (normalized_name in normalized_title or normalized_title in normalized_name):
 				nameMatch = True
 			elif len(normalized_epg_title) > 0 and (normalized_name == normalized_epg_title or (normalized_name in normalized_epg_title or normalized_epg_title in normalized_name)):
@@ -743,7 +747,7 @@ class STBHelpers:
 				break
 
 		# no events found, epg matches
-		return len(allevents) == 0, epgmatches
+		return noEventsFound, epgmatches
 
 	@classmethod
 	def getStartEndTimeFromEPG(cls, start_unixtime_eit, end_unixtime_eit, margin_before, series_name, title, epg_series_name, stbRef):
@@ -765,9 +769,24 @@ class STBHelpers:
 		return eit, start_unixtime_eit, end_unixtime_eit
 
 	@classmethod
-	def countEpisodeOnHDD(cls, dirname, seasonEpisodeString, serien_name, stopAfterFirstHit = False, title = None):
+	def countEpisodeOnHDD(cls, dirname, seasonEpisodeString, serien_name, stopAfterFirstHit = False, title = None, directories = None):
+		"""
+		:param directories: dictionary of the caller which keeps the directory contents,
+		                    so that each directory is read only once per run
+		"""
 		count = 0
-		if fileExists(dirname):
+		if directories is not None and dirname in directories:
+			filenames = directories[dirname]
+		else:
+			try:
+				filenames = os.listdir(dirname)
+			except OSError:
+				# Directory doesn't exist, vanished or is not readable
+				filenames = []
+			if directories is not None:
+				directories[dirname] = filenames
+
+		if filenames:
 			serien_name = doReplaces(serien_name)
 			if title is None:
 				searchString = r'(%s){1}(\s|-)+(%s(?:\s.*|\.)){1}(ts|mkv|avi|mp4|divx|xvid|mpg|mov)$' % (re.escape(serien_name), re.escape(seasonEpisodeString))
@@ -775,11 +794,6 @@ class STBHelpers:
 				title = doReplaces(title)
 				searchString = r'(%s){1}(\s|-)+(%s(?:\s.*|\.)){1}(%s\.){1}(ts|mkv|avi|mp4|divx|xvid|mpg|mov)$' % (re.escape(serien_name), re.escape(seasonEpisodeString), re.escape(title))
 			episodeRegex = re.compile(searchString)
-			try:
-				filenames = os.listdir(dirname)
-			except OSError:
-				# Directory vanished or is not readable
-				return count
 			for filename in filenames:
 				if episodeRegex.search(filename):
 					count += 1

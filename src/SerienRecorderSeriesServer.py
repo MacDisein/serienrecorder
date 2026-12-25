@@ -4,7 +4,7 @@
 
 from .SerienRecorderHelpers import toStr, PY2
 
-import sys
+import sys, threading, time
 
 
 # Constants
@@ -30,23 +30,61 @@ def getCallerName():
 
 class TimeoutTransport (xmlrpclib.Transport):
 	"""
-	Custom XML-RPC transport class for HTTP connections, allowing a timeout in
+	Custom XML-RPC transport class for HTTPS connections, allowing a timeout in
 	the base connection.
+
+	The connection is kept open and used for all following requests, so that only the first
+	request needs a TLS handshake. Each thread has its own connection, because a SeriesServer
+	instance can be used by several threads at the same time.
 	"""
+	# Don't use a connection again after this time (in seconds), the server has probably closed it
+	MAX_IDLE_TIME = 4
+
 	def __init__(self, timeout=3, use_datetime=0):
 		xmlrpclib.Transport.__init__(self, use_datetime)
 		self._timeout = timeout
+		self._local = threading.local()
+
+	@staticmethod
+	def getSSLArguments():
+		# The certificate isn't verified, because the certificate store of many boxes is outdated.
+		# This applies to the connection to the SerienServer only, not to the whole enigma2 process.
+		import ssl
+		if hasattr(ssl, '_create_unverified_context'):
+			return {'context': ssl._create_unverified_context()}
+		return {}
 
 	def make_connection(self, host):
 		if PY2:
 			import httplib
 		else:
 			import http.client as httplib
-		import ssl
-		host, extra_headers, x509 = self.get_host_info(host)
-		if hasattr(ssl, '_create_unverified_context'):
-			ssl._create_default_https_context = ssl._create_unverified_context
-		return httplib.HTTPSConnection(host, timeout=self._timeout)
+
+		now = time.time()
+		(currentHost, connection, lastUsed) = getattr(self._local, 'connection', (None, None, 0))
+		if connection is not None and (currentHost != host or not 0 <= now - lastUsed < self.MAX_IDLE_TIME):
+			self.close()
+			connection = None
+		if connection is None:
+			(hostName, extra_headers, x509) = self.get_host_info(host)
+			connection = httplib.HTTPSConnection(hostName, timeout=self._timeout, **self.getSSLArguments())
+		self._local.connection = (host, connection, now)
+		return connection
+
+	def single_request(self, *args, **kwargs):
+		try:
+			return xmlrpclib.Transport.single_request(self, *args, **kwargs)
+		except xmlrpclib.ProtocolError:
+			# The response may not have been read completely, so the connection can't be used again
+			self.close()
+			raise
+
+	def close(self):
+		# Called by xmlrpclib if a request failed
+		connection = getattr(self._local, 'connection', None)
+		self._local.connection = (None, None, 0)
+		if connection is not None and connection[1] is not None:
+			connection[1].close()
 
 class SeriesServer:
 

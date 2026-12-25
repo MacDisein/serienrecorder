@@ -13,7 +13,7 @@ from Screens.MessageBox import MessageBox
 from .SerienRecorderHelpers import SRAPIVERSION, STBHelpers, TimeHelpers, isDreamOS, createBackup, createCompressedBackup, getDirname, toStr, runInThread, CooperativeTask, TaskAborted
 from .SerienRecorder import serienRecDataBaseFilePath, getCover, initDB
 from .SerienRecorderSeriesServer import SeriesServer
-from .SerienRecorderDatabase import SRDatabase, SRTempDatabase
+from .SerienRecorderDatabase import SRDatabase, SRTempDatabase, SRSettingsCache
 from .SerienRecorderLogWriter import SRLogger
 from .SerienRecorderTransmissionsScreen import serienRecSendeTermine
 
@@ -85,6 +85,7 @@ class serienRecCheckForRecording:
 		serienRecCheckForRecording.__instance = self
 		self.session = None
 		self.database = None
+		self.settings = None
 		self.manuell = False
 		self.tvplaner_manuell = False
 		self.newSeriesOrEpisodesFound = False
@@ -271,11 +272,13 @@ class serienRecCheckForRecording:
 		# Set if this run is a full check, it is saved at the end of the run
 		self.fullCheckTime = None
 
+		SRLogger.startBuffering()
 		self.task = CooperativeTask(self.check(), self.onCheckFinished, self.onCheckFailed)
 		self.task.start()
 
 	def onCheckFinished(self):
 		self.task = None
+		self.settings = None
 		self.tempDB = None
 		self.database = None
 		self.manuell = False
@@ -287,6 +290,8 @@ class serienRecCheckForRecording:
 		finishedCallbacks, self.finishedCallbacks = self.finishedCallbacks, []
 		for finished in finishedCallbacks:
 			finished.callback(None)
+
+		SRLogger.stopBuffering()
 
 		if self.pendingCheck:
 			self.pendingCheck = False
@@ -500,6 +505,7 @@ class serienRecCheckForRecording:
 
 		self.tempDB = SRTempDatabase()
 		self.tempDB.initialize()
+		self.settings = SRSettingsCache(self.database)
 
 		# read channels
 		self.senderListe = {}
@@ -762,8 +768,7 @@ class serienRecCheckForRecording:
 		SRLogger.writeLog("\n", True)
 
 		# Datenbank aufräumen
-		self.database.rebuild()
-		self.tempDB.rebuild()
+		self.database.rebuildIfNeeded()
 
 		(countTimer, countTimerUpdate, countNotActiveTimer, countTimerFromWishlist, countBoxOnlyTimer, self.messageList) = timer.getCounts()
 
@@ -864,18 +869,19 @@ class serienRecCheckForRecording:
 		if len(data) == 0 and limitedChannels:
 			SRLogger.writeLogFilter("channels", "' %s ' - Für diesen Serien-Marker wurden keine Ausstrahlungstermine gefunden, die Sender sind am Marker eingeschränkt." % serien_name)
 
-		(from_time, to_time) = self.database.getTimeSpan(serien_fsid, config.plugins.serienRec.globalFromTime.value, config.plugins.serienRec.globalToTime.value)
+		self.settings.refresh()
+		(from_time, to_time) = self.settings.getTimeSpan(serien_fsid, config.plugins.serienRec.globalFromTime.value, config.plugins.serienRec.globalToTime.value)
 		if self.noOfRecords < AnzahlAufnahmen:
 			self.noOfRecords = AnzahlAufnahmen
 
 		# Diese Werte hängen nur vom Serien-Marker ab - nicht für jeden Sendetermin erneut aus der Datenbank lesen
-		forceRecording = self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value)
-		updateFromEPG = self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
+		forceRecording = self.settings.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value)
+		updateFromEPG = self.settings.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
 		TimeSpan_time = int(future_time)
 		if forceRecording:
 			TimeSpan_time += (int(config.plugins.serienRec.TimeSpanForRegularTimer.value) - int(config.plugins.serienRec.checkfordays.value)) * 86400
 
-		areSpecialsAllowed = self.database.getSpecialsAllowed(serien_fsid)
+		areSpecialsAllowed = self.settings.getSpecialsAllowed(serien_fsid)
 
 		# loop over all transmissions
 		self.tempDB.beginTransaction()
@@ -899,7 +905,6 @@ class serienRecCheckForRecording:
 					start_time = (time.localtime(int(start_unixtime)).tm_hour * 60) + time.localtime(int(start_unixtime)).tm_min
 					end_time = (time.localtime(int(end_unixtime)).tm_hour * 60) + time.localtime(int(end_unixtime)).tm_min
 					if not TimeHelpers.allowedTimeRange(from_time, to_time, start_time):
-						print("[SerienRecorder] processTransmissions time range ignore: %r" % serien_name)
 						timeRangeConfigured = "%s:%s - %s:%s" % (str(int(from_time) // 60).zfill(2), str(int(from_time) % 60).zfill(2), str(int(to_time) // 60).zfill(2), str(int(to_time) % 60).zfill(2))
 						timeRangeTransmission = "%s:%s - %s:%s" % (str(int(start_time) // 60).zfill(2), str(int(start_time) % 60).zfill(2), str(int(end_time) // 60).zfill(2), str(int(end_time) % 60).zfill(2))
 						SRLogger.writeLogFilter("timeRange", "' %s ' - Sendung (%s) nicht in Zeitspanne (%s)" % (label_serie, timeRangeTransmission, timeRangeConfigured))
@@ -955,7 +960,7 @@ class serienRecCheckForRecording:
 						SRLogger.writeLogFilter("allowedEpisodes", "' %s ' - Staffel nicht erlaubt → ' %s ' → ' %s '" % (label_serie, seasonEpisodeString, str(liste).replace("'", "").replace('"', "")))
 				continue
 
-			(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
+			(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, staffel)
 			self.tempDB.addTransmission([(current_time, future_time, serien_name, serien_wlid, serien_fsid, markerType, staffel, episode, seasonEpisodeString, title, label_serie, webChannel, stbChannel, stbRef, start_unixtime, end_unixtime, altstbChannel, altstbRef, dirname, AnzahlAufnahmen,
 			                              from_time, to_time, int(vomMerkzettel), excludedWeekdays, updateFromEPG, source)])
 		self.tempDB.commitTransaction()
@@ -992,6 +997,7 @@ class serienRecCheckForRecording:
 
 					print("[SerienRecorder] Going into Deep-Standby")
 					SRLogger.writeLog("Gehe in den Deep-Standby")
+					SRLogger.flush()
 					if Screens.Standby.inStandby:
 						quitMainloop(1)
 					else:

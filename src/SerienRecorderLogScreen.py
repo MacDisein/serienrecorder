@@ -94,6 +94,7 @@ class serienRecReadLog(serienRecBaseScreen, Screen, HelpableScreen):
 		updateMenuKeys(self)
 
 	def readLog(self):
+		SRLogger.flush()
 		logFilePath = SRLogger.getLogFilePath()
 		if not fileExists(logFilePath):
 			open(logFilePath, 'w').close()

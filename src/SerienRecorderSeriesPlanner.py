@@ -66,6 +66,7 @@ class serienRecSeriesPlanner:
 		for timer in timers:
 			timersByFSID.setdefault(timer[0], []).append(timer)
 
+		directories = {}
 		for event in data["events"]:
 			yield
 			aufnahme = False
@@ -109,9 +110,9 @@ class serienRecSeriesPlanner:
 				(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
 				# Episode 0 means the episode number is unknown, in this case the title is part of the filename
 				if str(episode).isdigit() and int(episode) == 0:
-					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, title) > 0
+					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, title, directories) > 0
 				else:
-					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False) > 0
+					bereits_vorhanden = STBHelpers.countEpisodeOnHDD(dirname, seasonEpisodeString, serien_name, False, None, directories) > 0
 
 			title = "%s - %s" % (seasonEpisodeString, title)
 			regional = False

@@ -5,6 +5,8 @@ except ImportError:
 	import json
 
 import shutil, sqlite3, time, os
+from contextlib import contextmanager
+from functools import partial
 
 from .SerienRecorderHelpers import getChangedSeriesNames, PY2, toStr
 from .SerienRecorderLogWriter import SRLogger
@@ -14,6 +16,7 @@ class SRDatabase:
 		self._dbfilepath = dbfilepath
 		self._srDBConn = None
 		self._cursor = None
+		self._inTransaction = False
 		self.connect()
 
 	def __del__(self):
@@ -45,6 +48,31 @@ class SRDatabase:
 			self._cursor.execute("rollback")
 			self._cursor.close()
 			self._cursor = None
+
+	@contextmanager
+	def transaction(self):
+		"""
+		Combines several write accesses into one transaction, otherwise the file is synced after every statement.
+
+		The database is locked for all other connections meanwhile, so the block must be short: no yield,
+		no network and no file access. If the block fails, the previous statements are kept, just as without a transaction.
+		"""
+		if self._inTransaction or self._cursor:
+			# Already part of a transaction
+			yield
+			return
+
+		self._srDBConn.execute("BEGIN IMMEDIATE")
+		self._inTransaction = True
+		try:
+			yield
+		finally:
+			self._inTransaction = False
+			try:
+				self._srDBConn.execute("COMMIT")
+			except sqlite3.Error:
+				self._srDBConn.rollback()
+				raise
 
 	def close(self):
 		if self._srDBConn:
@@ -189,6 +217,15 @@ class SRDatabase:
 		cur.execute("CREATE INDEX IF NOT EXISTS serienmarker_fsid ON SerienMarker (fsID ASC)")
 		cur.execute("CREATE INDEX IF NOT EXISTS serienmarker_serie ON SerienMarker (Serie ASC)")
 		cur.execute("CREATE INDEX IF NOT EXISTS channels_webchannel ON Channels (WebChannel ASC)")
+		cur.execute("CREATE INDEX IF NOT EXISTS angelegtetimer_fsid_start ON AngelegteTimer (fsID ASC, StartZeitstempel ASC)")
+		cur.execute("CREATE INDEX IF NOT EXISTS angelegtetimer_start ON AngelegteTimer (StartZeitstempel ASC)")
+
+	def ensureIndex(self):
+		"""Creates missing indexes in databases which were created by an older version."""
+		cur = self._srDBConn.cursor()
+		with self.transaction():
+			self.createIndex(cur)
+		cur.close()
 
 	@staticmethod
 	def createTrigger(cur):
@@ -655,6 +692,27 @@ class SRDatabase:
 		cur.execute("VACUUM")
 		cur.close()
 
+	def rebuildIfNeeded(self):
+		"""VACUUM rewrites the whole file, so do it only if more than a quarter of the file is unused."""
+		cur = self._srDBConn.cursor()
+		cur.execute("PRAGMA freelist_count")
+		(unusedPages,) = cur.fetchone()
+		cur.execute("PRAGMA page_count")
+		(pages,) = cur.fetchone()
+		cur.close()
+		if unusedPages * 4 <= pages:
+			return False
+		self.rebuild()
+		return True
+
+	def getDataVersion(self):
+		"""The value changes if another connection has changed the database, None if it isn't supported by SQLite."""
+		cur = self._srDBConn.cursor()
+		cur.execute("PRAGMA data_version")
+		row = cur.fetchone()
+		cur.close()
+		return row[0] if row else None
+
 	def backup(self, backupFilePath):
 		cur = self._srDBConn.cursor()
 		try:
@@ -707,12 +765,12 @@ class SRDatabase:
 				(AnzahlWiederholungen,) = row
 				if str(AnzahlWiederholungen).isdigit():
 					numberOfRecordings = int(AnzahlWiederholungen)
-			for i in range(int(fromEpisode), int(toEpisode) + 1):
-				print("[SerienRecorder] %s Staffel: %s Episode: %s " % (str(series), str(season), str(i)))
-				cur.execute("SELECT * FROM Merkzettel WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=?", (fsID, season.lower(), str(i).zfill(2).lower()))
-				row = cur.fetchone()
-				if not row:
-					cur.execute("INSERT OR IGNORE INTO Merkzettel VALUES (?, ?, ?, ?, ?)", (series, season, str(i).zfill(2), numberOfRecordings, fsID))
+			with self.transaction():
+				for i in range(int(fromEpisode), int(toEpisode) + 1):
+					cur.execute("SELECT * FROM Merkzettel WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=?", (fsID, season.lower(), str(i).zfill(2).lower()))
+					row = cur.fetchone()
+					if not row:
+						cur.execute("INSERT OR IGNORE INTO Merkzettel VALUES (?, ?, ?, ?, ?)", (series, season, str(i).zfill(2), numberOfRecordings, fsID))
 			cur.close()
 			return True
 		else:
@@ -730,7 +788,8 @@ class SRDatabase:
 
 	def removeBookmarks(self, data):
 		cur = self._srDBConn.cursor()
-		cur.executemany("DELETE FROM Merkzettel WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=?", data)
+		with self.transaction():
+			cur.executemany("DELETE FROM Merkzettel WHERE fsID=? AND LOWER(Staffel)=? AND LOWER(Episode)=?", data)
 		cur.close()
 
 	def removeAllBookmarks(self):
@@ -1205,7 +1264,8 @@ class SRDatabase:
 
 	def setMarkerChannels(self, data):
 		cur = self._srDBConn.cursor()
-		cur.executemany("INSERT OR IGNORE INTO SenderAuswahl (ID, ErlaubterSender) VALUES (?, ?)", data)
+		with self.transaction():
+			cur.executemany("INSERT OR IGNORE INTO SenderAuswahl (ID, ErlaubterSender) VALUES (?, ?)", data)
 		cur.close()
 
 	def setMarkerSeason(self, markerID, season):
@@ -1369,7 +1429,7 @@ class SRDatabase:
 		cur = self._cursor if self._cursor else self._srDBConn.cursor()
 					
 		if startUnixtime:
-			cur.execute("SELECT ROWID, * FROM AngelegteTimer WHERE StartZeitstempel>=?", [startUnixtime])
+			cur.execute("SELECT ROWID, * FROM AngelegteTimer WHERE StartZeitstempel>=? ORDER BY ROWID", [startUnixtime])
 		else:
 			cur.execute("SELECT ROWID, * FROM AngelegteTimer")
 
@@ -1435,15 +1495,17 @@ class SRDatabase:
 
 	def updateChannels(self, data, withAlternativeChannels = False):
 		cur = self._srDBConn.cursor()
-		if withAlternativeChannels:
-			cur.executemany("UPDATE Channels SET STBChannel=?, ServiceRef=?, alternativSTBChannel=?, alternativServiceRef=?, Erlaubt=? WHERE LOWER(WebChannel)=?", data)
-		else:
-			cur.executemany("UPDATE Channels SET STBChannel=?, ServiceRef=?, Erlaubt=? WHERE LOWER(WebChannel)=?", data)
+		with self.transaction():
+			if withAlternativeChannels:
+				cur.executemany("UPDATE Channels SET STBChannel=?, ServiceRef=?, alternativSTBChannel=?, alternativServiceRef=?, Erlaubt=? WHERE LOWER(WebChannel)=?", data)
+			else:
+				cur.executemany("UPDATE Channels SET STBChannel=?, ServiceRef=?, Erlaubt=? WHERE LOWER(WebChannel)=?", data)
 		cur.close()
 
 	def addChannels(self, data):
 		cur = self._srDBConn.cursor()
-		cur.executemany("INSERT OR IGNORE INTO Channels (WebChannel, STBChannel, ServiceRef, Erlaubt) VALUES (?, ?, ?, ?)", data)
+		with self.transaction():
+			cur.executemany("INSERT OR IGNORE INTO Channels (WebChannel, STBChannel, ServiceRef, Erlaubt) VALUES (?, ?, ?, ?)", data)
 		cur.close()
 
 	def setChannelListLastUpdate(self):
@@ -1571,6 +1633,7 @@ class SRDatabase:
 			markerChannels.setdefault(markerID, []).append(allowedChannel)
 
 		stbBit = 1 << (int(boxID) - 1)
+		missingSTBs = []
 		for row in rows:
 			(ID, serie, url, AlleStaffelnAb, alleSender, AnzahlWiederholungen, AbEpisode, excludedWeekdays, skipSeriesServer, markerType, fsID, forceRecording) = row
 			enabled = True
@@ -1579,7 +1642,7 @@ class SRDatabase:
 				if ErlaubteSTB is not None and not (ErlaubteSTB & stbBit):
 					enabled = False
 			else:
-				cur.execute("INSERT INTO STBAuswahl (ID, ErlaubteSTB) VALUES (?,?)", (ID, 0xFFFF))
+				missingSTBs.append((ID, 0xFFFF))
 
 			if alleSender:
 				channels = ['Alle', ]
@@ -1608,6 +1671,10 @@ class SRDatabase:
 				skipSeriesServer = None
 
 			result.append((serie, url, seasons, channels, AbEpisode, AnzahlAufnahmen, enabled, excludedWeekdays, skipSeriesServer, markerType, fsID, forceRecording))
+
+		if missingSTBs:
+			with self.transaction():
+				cur.executemany("INSERT INTO STBAuswahl (ID, ErlaubteSTB) VALUES (?,?)", missingSTBs)
 		cur.close()
 		return result
 
@@ -1626,9 +1693,9 @@ class SRDatabase:
 			result = True
 		else:
 			if int(fromEpisode) != 0 or int(toEpisode) != 0:
-				for i in range(int(fromEpisode), int(toEpisode)+1):
-					print("[SerienRecorder] %s Staffel: %s Episode: %s " % (str(series), str(season), str(i)))
-					cur.execute("INSERT OR IGNORE INTO AngelegteTimer VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (series, season, str(i).zfill(2), episodeTitle, int(startUnixtime), stbRef, webChannel, eit, int(activated), fsID))
+				with self.transaction():
+					for i in range(int(fromEpisode), int(toEpisode)+1):
+						cur.execute("INSERT OR IGNORE INTO AngelegteTimer VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (series, season, str(i).zfill(2), episodeTitle, int(startUnixtime), stbRef, webChannel, eit, int(activated), fsID))
 				result = True
 		if not self._cursor:
 			cur.close()
@@ -1662,9 +1729,8 @@ class SRDatabase:
 
 	def removeTimers(self, row_ids):
 		cur = self._cursor if self._cursor else self._srDBConn.cursor()
-		for row_id in row_ids:
-			print("[SerienRecorder] RemoveTimers: Row ID [%d]" % row_id)
-		cur.executemany("DELETE FROM AngelegteTimer WHERE ROWID=?", [(row_id, ) for row_id in row_ids])
+		with self.transaction():
+			cur.executemany("DELETE FROM AngelegteTimer WHERE ROWID=?", [(row_id, ) for row_id in row_ids])
 		if not self._cursor:
 			cur.close()
 
@@ -1694,7 +1760,7 @@ class SRDatabase:
 
 	def getDeactivatedTimers(self):
 		cur = self._srDBConn.cursor()
-		cur.execute("SELECT Serie, fsID, Staffel, Episode, Titel, StartZeitstempel, ServiceRef, webChannel, EventID FROM AngelegteTimer WHERE TimerAktiviert=0 AND StartZeitstempel>=?", [int(time.time())])
+		cur.execute("SELECT Serie, fsID, Staffel, Episode, Titel, StartZeitstempel, ServiceRef, webChannel, EventID FROM AngelegteTimer WHERE TimerAktiviert=0 AND StartZeitstempel>=? ORDER BY ROWID", [int(time.time())])
 		rows = cur.fetchall()
 		cur.close()
 		return rows
@@ -1737,26 +1803,71 @@ class SRDatabase:
 
 	def restoreUndoTimerByID(self, row_id):
 		cur = self._srDBConn.cursor()
-		cur.execute("INSERT INTO AngelegteTimer SELECT series, season, episode, title, starttime, serviceref, webchannel, eventid, active, fsid FROM undolog_timer WHERE ROWID=?", [row_id])
-		cur.execute("DELETE FROM undolog_timer WHERE ROWID=?", [row_id])
+		with self.transaction():
+			cur.execute("INSERT INTO AngelegteTimer SELECT series, season, episode, title, starttime, serviceref, webchannel, eventid, active, fsid FROM undolog_timer WHERE ROWID=?", [row_id])
+			cur.execute("DELETE FROM undolog_timer WHERE ROWID=?", [row_id])
 		cur.close()
 
 	def restoreUndoTimerBySeries(self, fsid):
 		cur = self._srDBConn.cursor()
-		cur.execute("INSERT INTO AngelegteTimer SELECT series, season, episode, title, starttime, serviceref, webchannel, eventid, active, fsid FROM undolog_timer WHERE fsid=?", [fsid])
-		cur.execute("DELETE FROM undolog_timer WHERE fsid=?", [fsid])
+		with self.transaction():
+			cur.execute("INSERT INTO AngelegteTimer SELECT series, season, episode, title, starttime, serviceref, webchannel, eventid, active, fsid FROM undolog_timer WHERE fsid=?", [fsid])
+			cur.execute("DELETE FROM undolog_timer WHERE fsid=?", [fsid])
 		cur.close()
 
 	def restoreUndoTimerByDate(self, date):
 		cur = self._srDBConn.cursor()
-		cur.execute("INSERT INTO AngelegteTimer SELECT series, season, episode, title, starttime, serviceref, webchannel, eventid, active, fsid FROM undolog_timer WHERE STRFTIME('%d.%m.%Y', created)=?", [date])
-		cur.execute("DELETE FROM undolog_timer WHERE STRFTIME('%d.%m.%Y', created)=?", [date])
+		with self.transaction():
+			cur.execute("INSERT INTO AngelegteTimer SELECT series, season, episode, title, starttime, serviceref, webchannel, eventid, active, fsid FROM undolog_timer WHERE STRFTIME('%d.%m.%Y', created)=?", [date])
+			cur.execute("DELETE FROM undolog_timer WHERE STRFTIME('%d.%m.%Y', created)=?", [date])
 		cur.close()
 
 	def removeExpiredUndoTimer(self):
 		cur = self._srDBConn.cursor()
 		cur.execute("DELETE FROM undolog_timer WHERE created < date('now', '-30 day')")
 		cur.close()
+
+# ----------------------------------------------------------------------------------------------------------------------
+
+class SRSettingsCache:
+	"""
+	Marker and channel settings for the duration of a check.
+
+	Provides the getters of SRDatabase listed below, but every value is read from the database only once,
+	no matter how many timers and transmissions need it. refresh() has to be called before each step of the check,
+	it discards the values if the settings have been changed meanwhile, e.g. with the web interface.
+	"""
+	GETTERS = ('getDirNames', 'getMargins', 'getVPS', 'getTags', 'getAddToDatabase', 'getAutoAdjust', 'getKindOfTimer',
+	           'getUpdateFromEPG', 'getForceRecording', 'getSpecialsAllowed', 'getTimeSpan', 'getPreferredMarkerChannels',
+	           'getMarkerEPGName', 'getMarkerTimerName', 'getMarkerType', 'isBouquetActive')
+
+	def __init__(self, database):
+		self._database = database
+		self._version = None
+		self._values = {}
+
+	def refresh(self):
+		version = self._database.getDataVersion()
+		# Without support by SQLite the values are only valid for the current step
+		if version is None or version != self._version:
+			self._values.clear()
+			self._version = version
+
+	def __getattr__(self, name):
+		if name not in self.GETTERS:
+			raise AttributeError(name)
+
+		# Don't store the partial in the instance: a reference cycle would delay the closing of the database connection
+		return partial(self._get, name)
+
+	def _get(self, name, *args):
+		# The global time span is a list
+		key = (name,) + tuple(tuple(arg) if isinstance(arg, list) else arg for arg in args)
+		if key not in self._values:
+			self._values[key] = getattr(self._database, name)(*args)
+		value = self._values[key]
+		# The caller may change or keep the list, e.g. the tags of a timer
+		return list(value) if isinstance(value, list) else value
 
 # ----------------------------------------------------------------------------------------------------------------------
 
@@ -1815,17 +1926,13 @@ class SRTempDatabase:
 																	excludedWeekdays INTEGER DEFAULT NULL,
 																	updateFromEPG INTEGER DEFAULT 1,
 																	source INTEGER DEFAULT NULL)''')
+		cur.execute("CREATE INDEX IF NOT EXISTS gefundene_fsid_start ON GefundeneFolgen (fsID ASC, StartTime ASC)")
 
 		cur.close()
 
 	def cleanUp(self):
 		cur = self._tempDBConn.cursor()
 		cur.execute("DELETE FROM GefundeneFolgen")
-		cur.close()
-
-	def rebuild(self):
-		cur = self._tempDBConn.cursor()
-		cur.execute("VACUUM")
 		cur.close()
 
 	def addTransmission(self, transmission):

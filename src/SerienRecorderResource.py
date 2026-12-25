@@ -1888,6 +1888,7 @@ class ApiGetLogResource(ApiBaseResource):
 
 		data = {}
 		from .SerienRecorderLogWriter import SRLogger
+		SRLogger.flush()
 		logFilePath = SRLogger.getLogFilePath()
 		
 		if fileExists(logFilePath):

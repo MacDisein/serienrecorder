@@ -202,6 +202,7 @@ class serienRecRunAutoCheckScreen(serienRecBaseScreen, Screen, HelpableScreen):
 			from .SerienRecorderLogWriter import SRLogger
 			self.logliste = []
 			try:
+				SRLogger.flush()
 				with open(SRLogger.getLogFilePath(), "r") as logFileHandle:
 					for zeile in logFileHandle:
 						if (not config.plugins.serienRec.logWrapAround.value) or (len(zeile.strip()) > 0):

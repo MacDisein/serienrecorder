@@ -12,7 +12,7 @@ from Tools import Notifications
 
 from . import SerienRecorder
 from .SerienRecorderLogWriter import SRLogger
-from .SerienRecorderDatabase import SRDatabase
+from .SerienRecorderDatabase import SRDatabase, SRSettingsCache
 from .SerienRecorderHelpers import STBHelpers, TimeHelpers, getDirname
 
 # Compiled once at import time - it must not be compiled again for every timer that is updated
@@ -29,7 +29,13 @@ class serienRecTimer:
 		self.messageList = []
 
 		self.database = SRDatabase(SerienRecorder.serienRecDataBaseFilePath)
+		self.settings = SRSettingsCache(self.database)
 		self.tempDB = None
+		# Contents of the recording directories, each directory is read only once per run
+		self.directories = {}
+		self.boxTimers = {}
+		self.boxTimerState = None
+		self.boxTimersChanged = False
 		self.konflikt = ""
 		self.enableDirectoryCreation = False
 		self.channelList = STBHelpers.buildSTBChannelList()
@@ -84,11 +90,12 @@ class serienRecTimer:
 		deactivatedTimers = self.database.getDeactivatedTimers()
 		for deactivatedTimer in deactivatedTimers:
 			yield
+			self.settings.refresh()
 			(serien_name, serien_fsid, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit) = deactivatedTimer
 			label_serie = "%s - S%sE%s - %s" % (serien_name, str(staffel).zfill(2), str(episode).zfill(2), serien_title)
 			print("[SerienRecorder] Getting deactivated timer from database (%s)" % label_serie)
 			if eit > 0:
-				markerType = self.database.getMarkerType(serien_fsid)
+				markerType = self.settings.getMarkerType(serien_fsid)
 				if markerType is None:
 					# Marker type not found in database => it's a movie
 					markerType = 1
@@ -96,16 +103,15 @@ class serienRecTimer:
 					markerType = int(markerType)
 
 				recordHandler = NavigationInstance.instance.RecordTimer
-				(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
+				(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, staffel)
 				channelName = self.getChannelName(stbRef)
 				try:
-					serien_altname = self.database.getMarkerTimerName(serien_fsid)
+					serien_altname = self.settings.getMarkerTimerName(serien_fsid)
 
 					timerFound = False
 					# suche in deaktivierten Timern
 					for timer in recordHandler.processed_timers:
 						if timer and timer.service_ref:
-							print("[SerienRecorder] Getting deactivated timer from box (%s) [%s]" % (timer.name, str(timer.begin)))
 							if (timer.begin == serien_time) and (timer.eit == eit) and (
 									str(timer.service_ref).lower() == stbRef.lower()):
 								# versuche deaktivierten Timer zu aktivieren
@@ -148,24 +154,24 @@ class serienRecTimer:
 
 					if not timerFound:
 						# versuche deaktivierten Timer (auf anderer Box) zu erstellen
-						(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
+						(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
 						                                                         config.plugins.serienRec.margin_before.value,
 						                                                         config.plugins.serienRec.margin_after.value)
 
 						# get VPS settings for channel
-						vpsSettings = self.database.getVPS(serien_fsid, webChannel)
+						vpsSettings = self.settings.getVPS(serien_fsid, webChannel)
 
 						# get tags from marker
-						tags = self.database.getTags(serien_fsid)
+						tags = self.settings.getTags(serien_fsid)
 
 						# get addToDatabase for marker
-						addToDatabase = self.database.getAddToDatabase(serien_fsid)
+						addToDatabase = self.settings.getAddToDatabase(serien_fsid)
 
 						# get autoAdjust for marker
-						autoAdjust = self.database.getAutoAdjust(serien_fsid, webChannel)
+						autoAdjust = self.settings.getAutoAdjust(serien_fsid, webChannel)
 
 						# get kind of timer for marker
-						kindOfTimer = self.database.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
+						kindOfTimer = self.settings.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
 
 						epgcache = eEPGCache.getInstance()
 						allevents = epgcache.lookupEvent(['IBD', (stbRef, 2, eit, -1)]) or []
@@ -196,135 +202,124 @@ class serienRecTimer:
 				except:
 					pass
 
-	def update(self, timer_list, eit, end_unixtime, new_episode, new_serien_title, new_serien_name, serien_fsid, serien_time, new_staffel, start_unixtime, stbRef, title, dirname, channelName, vpsSettings, markerType, updateFromEPGFailed, timerSeriesName):
+	def update(self, timer, eit, end_unixtime, new_episode, new_serien_title, new_serien_name, serien_fsid, serien_time, new_staffel, start_unixtime, stbRef, title, dirname, channelName, vpsSettings, markerType, updateFromEPGFailed, timerSeriesName):
+		"""
+		:param timer: box timer for this channel and start time, None if it doesn't exist
+		"""
 		timerUpdated = False
-		timerFound = False
-		print("[SerienRecorder] Iterate box timers to update timer: " + title)
-
-		# These values do not change inside the loop - do not recalculate them for every timer on the box
-		serien_time_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(serien_time)))
-		stbRefLower = str(stbRef).lower()
-		# Die EventID wird in der Schleife mehrfach gebraucht - einmal in eine Zahl umwandeln (None/0 bleiben 0)
+		timerFound = timer is not None
+		# None/0 bleiben 0
 		eit = int(eit) if eit else 0
 
-		for timer in timer_list:
-			if timer and timer.service_ref:
-				# skip all timer with false service ref
-				timer_begin_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(timer.begin)))
+		if timerFound:
+			timer_begin_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(timer.begin)))
+			# Muss der Timer aktualisiert werden?
 
-				print("[SerienRecorder] Get box timer for update: [%s] [%s / %s] [%s (%s) / %s (%s)]" % (timer.name, str(timer.service_ref).lower(), stbRefLower, timer_begin_str, str(timer.begin), serien_time_str, str(serien_time)))
-				if (str(timer.service_ref).lower() == stbRefLower) and (str(timer.begin) == str(serien_time)):
-					# Timer gefunden, weil auf dem richtigen Sender und Startzeit im Timer entspricht Startzeit in SR DB
-					print("[SerienRecorder] Timer found")
-					timerFound = True
-					# Muss der Timer aktualisiert werden?
+			# Event ID
+			updateEIT = False
+			old_eit = timer.eit
+			print("[SerienRecorder] EIT: [%s]" % str(timer.eit) + " / " + str(eit))
+			if timer.eit != eit and eit != 0:
+				timer.eit = eit
+				# Respect VPS settings if eit is available now
+				if SerienRecorder.VPSPluginAvailable and eit != 0:
+					timer.vpsplugin_enabled = vpsSettings[0]
+					timer.vpsplugin_overwrite = timer.vpsplugin_enabled and (not vpsSettings[1])
 
-					# Event ID
-					updateEIT = False
-					old_eit = timer.eit
-					print("[SerienRecorder] EIT: [%s]" % str(timer.eit) + " / " + str(eit))
-					if timer.eit != eit and eit != 0:
-						timer.eit = eit
-						# Respect VPS settings if eit is available now
-						if SerienRecorder.VPSPluginAvailable and eit != 0:
-							timer.vpsplugin_enabled = vpsSettings[0]
-							timer.vpsplugin_overwrite = timer.vpsplugin_enabled and (not vpsSettings[1])
+				updateEIT = True
 
-						updateEIT = True
+			# Startzeit
+			updateStartTime = False
+			if start_unixtime is not None:
+				start_unixtime_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(start_unixtime)))
+				print("[SerienRecorder] Start: [%s (%s)] / %s (%s)" % (timer_begin_str, str(timer.begin), start_unixtime_str, str(start_unixtime)))
+				if start_unixtime and timer.begin != start_unixtime and abs(start_unixtime - timer.begin) > 30:
+					timer.begin = start_unixtime
+					timer.end = end_unixtime
+					NavigationInstance.instance.RecordTimer.timeChanged(timer)
+					updateStartTime = True
+				else:
+					# Reset start_unixtime to timer start time to keep database and timer in sync if start time changed lesser than 30 seconds
+					start_unixtime = timer.begin
 
-					# Startzeit
-					updateStartTime = False
-					if start_unixtime is not None:
-						start_unixtime_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(start_unixtime)))
-						print("[SerienRecorder] Start: [%s (%s)] / %s (%s)" % (timer_begin_str, str(timer.begin), start_unixtime_str, str(start_unixtime)))
-						if start_unixtime and timer.begin != start_unixtime and abs(start_unixtime - timer.begin) > 30:
-							timer.begin = start_unixtime
-							timer.end = end_unixtime
-							NavigationInstance.instance.RecordTimer.timeChanged(timer)
-							updateStartTime = True
-						else:
-							# Reset start_unixtime to timer start time to keep database and timer in sync if start time changed lesser than 30 seconds
-							start_unixtime = timer.begin
+			# Endzeit
+			updateEndTime = False
+			old_endTime = timer.end
+			if end_unixtime is not None:
+				timer_end_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(timer.end)))
+				end_unixtime_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(end_unixtime)))
+				print("[SerienRecorder] End: [%s (%s)] / %s (%s)" % (timer_end_str, str(timer.end), end_unixtime_str, str(end_unixtime)))
+				if end_unixtime and timer.end != end_unixtime and abs(end_unixtime - timer.end) > 30:
+					timer.begin = start_unixtime
+					timer.end = end_unixtime
+					NavigationInstance.instance.RecordTimer.timeChanged(timer)
+					updateEndTime = True
+				else:
+					# Reset end_unixtime to timer end time to keep database and timer in sync if end time changed lesser than 30 seconds
+					end_unixtime = timer.end
 
-					# Endzeit
-					updateEndTime = False
-					old_endTime = timer.end
-					if end_unixtime is not None:
-						timer_end_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(timer.end)))
-						end_unixtime_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(end_unixtime)))
-						print("[SerienRecorder] End: [%s (%s)] / %s (%s)" % (timer_end_str, str(timer.end), end_unixtime_str, str(end_unixtime)))
-						if end_unixtime and timer.end != end_unixtime and abs(end_unixtime - timer.end) > 30:
-							timer.begin = start_unixtime
-							timer.end = end_unixtime
-							NavigationInstance.instance.RecordTimer.timeChanged(timer)
-							updateEndTime = True
-						else:
-							# Reset end_unixtime to timer end time to keep database and timer in sync if end time changed lesser than 30 seconds
-							end_unixtime = timer.end
+			# Timername
+			updateName = False
+			old_timername = timer.name
+			timer_name = self.getTimerName(new_serien_name, new_staffel, new_episode, new_serien_title, timerSeriesName, markerType)
+			print("[SerienRecorder] Name: [%s]" % str(timer.name) + " / " + str(timer_name))
+			if timer.name != timer_name:
+				timer.name = timer_name
+				updateName = True
 
-					# Timername
-					updateName = False
-					old_timername = timer.name
-					timer_name = self.getTimerName(new_serien_name, new_staffel, new_episode, new_serien_title, timerSeriesName, markerType)
-					print("[SerienRecorder] Name: [%s]" % str(timer.name) + " / " + str(timer_name))
-					if timer.name != timer_name:
-						timer.name = timer_name
-						updateName = True
+			# Timerbeschreibung
+			updateDescription = False
+			old_timerdescription = timer.description
+			timer_description = self.getTimerDescription(new_serien_name, new_staffel, new_episode, new_serien_title)
+			print("[SerienRecorder] Description: [%s]" % str(timer.description) + " / " + str(timer_description))
+			if timer.description != timer_description:
+				timer.description = timer_description
+				updateDescription = True
 
-					# Timerbeschreibung
-					updateDescription = False
-					old_timerdescription = timer.description
-					timer_description = self.getTimerDescription(new_serien_name, new_staffel, new_episode, new_serien_title)
-					print("[SerienRecorder] Description: [%s]" % str(timer.description) + " / " + str(timer_description))
-					if timer.description != timer_description:
-						timer.description = timer_description
-						updateDescription = True
+			# Directory
+			updateDirectory = False
+			old_dirname = timer.dirname
+			print("[SerienRecorder] Directory: [%s]" % str(timer.dirname) + " / " + str(dirname))
+			if timer.dirname != dirname:
+				(dirname, dirname_serie) = getDirname(self.settings, new_serien_name, serien_fsid, new_staffel)
+				STBHelpers.createDirectory(serien_fsid, 0, dirname, dirname_serie)
+				timer.dirname = dirname
+				updateDirectory = True
 
-					# Directory
-					updateDirectory = False
-					old_dirname = timer.dirname
-					print("[SerienRecorder] Directory: [%s]" % str(timer.dirname) + " / " + str(dirname))
-					if timer.dirname != dirname:
-						(dirname, dirname_serie) = getDirname(self.database, new_serien_name, serien_fsid, new_staffel)
-						STBHelpers.createDirectory(serien_fsid, 0, dirname, dirname_serie)
-						timer.dirname = dirname
-						updateDirectory = True
-
-					if updateEIT or updateStartTime or updateEndTime or updateName or updateDescription or updateDirectory:
-						if not updateFromEPGFailed:
-							SRLogger.writeLog("' %s ' @ %s" % (title, channelName), True)
-						new_start = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(start_unixtime)))
-						old_start = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(serien_time)))
-						new_end = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(end_unixtime)))
-						old_end = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(old_endTime)))
-						if updateStartTime:
-							SRLogger.writeLog("   Startzeit wurde aktualisiert von ' %s ' auf ' %s '" % (old_start, new_start), True)
-							timer.log(0, "[SerienRecorder] Changed timer start from %s to %s" % (old_start, new_start))
-						if updateEndTime:
-							SRLogger.writeLog("   Endzeit wurde aktualisiert von ' %s ' auf ' %s '" % (old_end, new_end), True)
-							timer.log(0, "[SerienRecorder] Changed timer end from %s to %s" % (old_end, new_end))
-						if updateEIT:
-							SRLogger.writeLog("   Event ID wurde aktualisiert von ' %s ' auf ' %s '" % (str(old_eit), str(eit)), True)
-							timer.log(0, "[SerienRecorder] Changed event ID from %s to %s" % (str(old_eit), str(eit)))
-						if updateName:
-							SRLogger.writeLog("   Name wurde aktualisiert von ' %s ' auf ' %s '" % (old_timername, timer_name), True)
-							timer.log(0, "[SerienRecorder] Changed name from %s to %s" % (old_timername, timer_name))
-						if updateDescription:
-							SRLogger.writeLog("   Beschreibung wurde aktualisiert von ' %s ' auf ' %s '" % (old_timerdescription, timer_description), True)
-							timer.log(0, "[SerienRecorder] Changed description from %s to %s" % (old_timerdescription, timer_description))
-						if updateDirectory:
-							SRLogger.writeLog("   Verzeichnis wurde aktualisiert von ' %s ' auf ' %s '" % (old_dirname, dirname), True)
-							timer.log(0, "[SerienRecorder] Changed directory from %s to %s" % (old_dirname, dirname))
-						self.countTimerUpdate += 1
-						NavigationInstance.instance.RecordTimer.saveTimer()
-						self.database.updateTimerStartTime(start_unixtime, eit, new_serien_title, serien_time, stbRef)
-						timerUpdated = True
-					else:
-						print("[SerienRecorder] No timer update needed")
-						#SRLogger.writeLog("' %s ' - %s" % (title, dirname), True)
-						#SRLogger.writeLog("   Timer muss nicht aktualisiert werden", True)
-						timerUpdated = True
-					break
+			if updateEIT or updateStartTime or updateEndTime or updateName or updateDescription or updateDirectory:
+				if not updateFromEPGFailed:
+					SRLogger.writeLog("' %s ' @ %s" % (title, channelName), True)
+				new_start = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(start_unixtime)))
+				old_start = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(serien_time)))
+				new_end = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(end_unixtime)))
+				old_end = time.strftime("%a, %d.%m. - %H:%M", time.localtime(int(old_endTime)))
+				if updateStartTime:
+					SRLogger.writeLog("   Startzeit wurde aktualisiert von ' %s ' auf ' %s '" % (old_start, new_start), True)
+					timer.log(0, "[SerienRecorder] Changed timer start from %s to %s" % (old_start, new_start))
+				if updateEndTime:
+					SRLogger.writeLog("   Endzeit wurde aktualisiert von ' %s ' auf ' %s '" % (old_end, new_end), True)
+					timer.log(0, "[SerienRecorder] Changed timer end from %s to %s" % (old_end, new_end))
+				if updateEIT:
+					SRLogger.writeLog("   Event ID wurde aktualisiert von ' %s ' auf ' %s '" % (str(old_eit), str(eit)), True)
+					timer.log(0, "[SerienRecorder] Changed event ID from %s to %s" % (str(old_eit), str(eit)))
+				if updateName:
+					SRLogger.writeLog("   Name wurde aktualisiert von ' %s ' auf ' %s '" % (old_timername, timer_name), True)
+					timer.log(0, "[SerienRecorder] Changed name from %s to %s" % (old_timername, timer_name))
+				if updateDescription:
+					SRLogger.writeLog("   Beschreibung wurde aktualisiert von ' %s ' auf ' %s '" % (old_timerdescription, timer_description), True)
+					timer.log(0, "[SerienRecorder] Changed description from %s to %s" % (old_timerdescription, timer_description))
+				if updateDirectory:
+					SRLogger.writeLog("   Verzeichnis wurde aktualisiert von ' %s ' auf ' %s '" % (old_dirname, dirname), True)
+					timer.log(0, "[SerienRecorder] Changed directory from %s to %s" % (old_dirname, dirname))
+				self.countTimerUpdate += 1
+				self.boxTimersChanged = True
+				self.database.updateTimerStartTime(start_unixtime, eit, new_serien_title, serien_time, stbRef)
+				timerUpdated = True
+			else:
+				print("[SerienRecorder] No timer update needed")
+				#SRLogger.writeLog("' %s ' - %s" % (title, dirname), True)
+				#SRLogger.writeLog("   Timer muss nicht aktualisiert werden", True)
+				timerUpdated = True
 
 		# Timer not found - maybe removed from image timer list
 		if not timerFound:
@@ -347,10 +342,11 @@ class serienRecTimer:
 		transmissions = self.tempDB.getTransmissionsOrderedByNumberOfRecordings(NoOfRecords)
 		for transmission in transmissions:
 			yield
+			self.settings.refresh()
 			(serien_name, serien_wlid, serien_fsid, markerType, staffel, episode, title, anzahl) = transmission
-			(noOfRecords, preferredChannel, useAlternativeChannel) = self.database.getPreferredMarkerChannels(serien_fsid, config.plugins.serienRec.useAlternativeChannel.value, config.plugins.serienRec.NoOfRecords.value)
+			(noOfRecords, preferredChannel, useAlternativeChannel) = self.settings.getPreferredMarkerChannels(serien_fsid, config.plugins.serienRec.useAlternativeChannel.value, config.plugins.serienRec.NoOfRecords.value)
 
-			(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, staffel)
+			(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, staffel)
 			self.enableDirectoryCreation = False
 
 			self.konflikt = ""
@@ -376,7 +372,7 @@ class serienRecTimer:
 
 					print("[SerienRecorder] Transmission for deactivated timer: %s" % label_serie)
 					# set the lead/follow-up time
-					(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
+					(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
 					                                                         config.plugins.serienRec.margin_before.value,
 					                                                         config.plugins.serienRec.margin_after.value)
 
@@ -449,7 +445,7 @@ class serienRecTimer:
 			 excludedWeekdays, updateFromEPG, source) = transmissionForTimer
 
 			# set the lead/follow-up time
-			(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
+			(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
 			                                                         config.plugins.serienRec.margin_before.value,
 			                                                         config.plugins.serienRec.margin_after.value)
 
@@ -495,7 +491,7 @@ class serienRecTimer:
 					continue
 
 				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
 					(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(episode, serien_fsid, staffel, title)
 					if count_manually >= AnzahlAufnahmen or (count_primary_bouquet >= AnzahlAufnahmen or (secondary_bouquet_active and count_secondary_bouquet >= AnzahlAufnahmen) or (primary_bouquet_active and count_primary_bouquet >= AnzahlAufnahmen)):
 						SRLogger.writeLogFilter("added", "' %s ' - Eingestellte Anzahl Timer für diese Episode%s wurden bereits erstellt → ' %s '" % (label_serie, optionalText, check_SeasonEpisode))
@@ -538,7 +534,7 @@ class serienRecTimer:
 				useBouquetCheck = config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value
 				if useBouquetCheck:
 					# Die Sender-Zuordnung ändert sich innerhalb der Schleife nicht - nur einmal aus der Datenbank lesen
-					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
 				for idx, entry in enumerate(splitedSeasonEpisodeList):
 					splitedTitle = None
 					if useTitles:
@@ -587,7 +583,7 @@ class serienRecTimer:
 					SRLogger.writeLogFilter("timeRange", "' %s ' - Sendung (%s) nicht in Zeitspanne [%s]" % (label_serie, timeRangeTransmission, timeRangeConfigured))
 
 					# forced recording activated?
-					if not self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
+					if not self.settings.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
 						continue
 
 					# backup timer data for post-processing
@@ -604,7 +600,7 @@ class serienRecTimer:
 				#
 				# Ueberpruefe ob der sendetermin innerhalb der Wartezeit für Wiederholungen liegt
 				#
-				if self.database.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
+				if self.settings.getForceRecording(serien_fsid, config.plugins.serienRec.forceRecording.value):
 					TimeSpan_time = int(future_time) + (int(config.plugins.serienRec.TimeSpanForRegularTimer.value) - int(config.plugins.serienRec.checkfordays.value)) * 86400
 					if int(timer_start_unixtime) > int(TimeSpan_time):
 						# backup timer data for postprocessing
@@ -635,7 +631,7 @@ class serienRecTimer:
 			# post-processing for rerun
 			for title, staffel, episode, label_serie, timer_start_unixtime, timer_end_unixtime, timer_stbRef, dirname, serien_name, serien_wlid, serien_fsid, markerType, webChannel, timer_stbChannel, check_SeasonEpisode, vomMerkzettel, current_time, future_time in forceRecordings_W:
 				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
 					(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(episode, serien_fsid, staffel, title)
 					if count_manually >= 1 or (count_primary_bouquet >= 1 or (secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
 						continue
@@ -654,7 +650,7 @@ class serienRecTimer:
 			# post-processing for forced recordings
 			for title, staffel, episode, label_serie, timer_start_unixtime, timer_end_unixtime, timer_stbRef, dirname, serien_name, serien_wlid, serien_fsid, markerType, webChannel, timer_stbChannel, check_SeasonEpisode, vomMerkzettel, current_time, future_time in forceRecordings:
 				if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-					(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
+					(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
 					(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(episode, serien_fsid, staffel, title)
 					if count_manually >= 1 or (count_primary_bouquet >= 1 or (secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
 						continue
@@ -704,7 +700,7 @@ class serienRecTimer:
 		episodeTitle = self.getEpisodeTitle(episode, title)
 		bereits_vorhanden = self.database.getNumberOfTimers(serien_fsid, season, episode, episodeTitle, True)
 		if config.plugins.serienRec.sucheAufnahme.value:
-			bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, check_SeasonEpisode, serien_name, False, episodeTitle)
+			bereits_vorhanden_HDD = STBHelpers.countEpisodeOnHDD(dirname, check_SeasonEpisode, serien_name, False, episodeTitle, self.directories)
 		print("[SerienRecorder] countEpisode: %d/%d" % (bereits_vorhanden, bereits_vorhanden_HDD))
 		return bereits_vorhanden, bereits_vorhanden_HDD
 
@@ -722,21 +718,21 @@ class serienRecTimer:
 	            vomMerkzettel=False, tryDisabled=False):
 
 		print("[SerienRecorder] doTimer: %s [%s]" % (label_serie, str(start_unixtime)))
-		(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel,
+		(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel,
 		                                                         config.plugins.serienRec.margin_before.value,
 		                                                         config.plugins.serienRec.margin_after.value)
 
-		epgSeriesName = self.database.getMarkerEPGName(serien_fsid)
+		epgSeriesName = self.settings.getMarkerEPGName(serien_fsid)
 		if len(epgSeriesName) == 0 or epgSeriesName == serien_name:
 			epgSeriesName = ""
 
-		timerSeriesName = self.database.getMarkerTimerName(serien_fsid)
+		timerSeriesName = self.settings.getMarkerTimerName(serien_fsid)
 		if len(timerSeriesName) == 0 or timerSeriesName == serien_name:
 			timerSeriesName = ""
 
 		# try to get eventID (eit) from epgCache
 		eit = 0
-		if self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value):
+		if self.settings.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value):
 			print("[SerienRecorder] Update data from EPG")
 			eit, start_unixtime, end_unixtime = STBHelpers.getStartEndTimeFromEPG(start_unixtime, end_unixtime, margin_before, serien_name, title, epgSeriesName, stbRef)
 
@@ -758,22 +754,22 @@ class serienRecTimer:
 			return True
 
 		# get VPS settings for channel
-		vpsSettings = self.database.getVPS(serien_fsid, webChannel)
+		vpsSettings = self.settings.getVPS(serien_fsid, webChannel)
 
 		# get tags from marker
-		tags = self.database.getTags(serien_fsid)
+		tags = self.settings.getTags(serien_fsid)
 
 		# get addToDatabase for marker
-		addToDatabase = self.database.getAddToDatabase(serien_fsid)
+		addToDatabase = self.settings.getAddToDatabase(serien_fsid)
 
 		# get autoAdjust for marker
-		autoAdjust = self.database.getAutoAdjust(serien_fsid, webChannel)
+		autoAdjust = self.settings.getAutoAdjust(serien_fsid, webChannel)
 
 		# get kind of timer for marker
-		kindOfTimer = self.database.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
+		kindOfTimer = self.settings.getKindOfTimer(serien_fsid, config.plugins.serienRec.kindOfTimer.value)
 
 		# install missing covers
-		(dirname, dirname_serie) = getDirname(self.database, serien_name, serien_fsid, season)
+		(dirname, dirname_serie) = getDirname(self.settings, serien_name, serien_fsid, season)
 		STBHelpers.createDirectory(serien_fsid, markerType, dirname, dirname_serie, True)
 
 		# versuche timer anzulegen
@@ -789,39 +785,40 @@ class serienRecTimer:
 			if result["result"]:
 				self.countTimer += 1
 				# Eintrag in die Datenbank
-				self.addTimerToDB(serien_name, serien_wlid, serien_fsid, season, episode, title, start_unixtime, stbRef, webChannel, eit, addToDatabase)
-				if vomMerkzettel:
-					self.countTimerFromWishlist += 1
-					SRLogger.writeLog("' %s ' - Timer (vom Merkzettel) wurde angelegt%s → [%s] - [%s] %s @ %s" % (label_serie, optionalText, show_start, show_end, timer_name, stbChannel), True)
-					self.database.updateBookmark(serien_fsid, season, episode)
-					self.database.removeBookmark(serien_fsid, season, episode)
-				else:
-					SRLogger.writeLog("' %s ' - Timer wurde angelegt%s → [%s] - [%s] %s @ %s" % (label_serie, optionalText, show_start, show_end, timer_name, stbChannel), True)
-					# Event-Programmierung verarbeiten
-					splitEventTimerConfig = config.plugins.serienRec.splitEventTimer.value
-					addSingleTimersForEvent = config.plugins.serienRec.addSingleTimersForEvent.value
-					if (splitEventTimerConfig == "1" or (splitEventTimerConfig == "2" and addSingleTimersForEvent == "1")) and '/' in str(episode):
-						splitedSeasonEpisodeList, splitedTitleList, useTitles = self.splitEvent(episode, season, title)
-						for idx, entry in enumerate(splitedSeasonEpisodeList):
-							splitedTitle = None
-							if useTitles:
-								splitedTitle = splitedTitleList[idx]
-							alreadyExists = 0
-							if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
-								(primary_bouquet_active, secondary_bouquet_active) = self.database.isBouquetActive(webChannel)
-								(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(entry[1], serien_fsid, entry[0], splitedTitle)
-								if count_manually >= 1 or ((secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
-									alreadyExists = 1
-							else:
-								alreadyExists = self.database.getNumberOfTimers(serien_fsid, entry[0], entry[1], splitedTitle, False)
-							if alreadyExists == 0 and addToDatabase:
-								splitedTitle = "dump"
+				with self.database.transaction():
+					self.addTimerToDB(serien_name, serien_wlid, serien_fsid, season, episode, title, start_unixtime, stbRef, webChannel, eit, addToDatabase)
+					if vomMerkzettel:
+						self.countTimerFromWishlist += 1
+						SRLogger.writeLog("' %s ' - Timer (vom Merkzettel) wurde angelegt%s → [%s] - [%s] %s @ %s" % (label_serie, optionalText, show_start, show_end, timer_name, stbChannel), True)
+						self.database.updateBookmark(serien_fsid, season, episode)
+						self.database.removeBookmark(serien_fsid, season, episode)
+					else:
+						SRLogger.writeLog("' %s ' - Timer wurde angelegt%s → [%s] - [%s] %s @ %s" % (label_serie, optionalText, show_start, show_end, timer_name, stbChannel), True)
+						# Event-Programmierung verarbeiten
+						splitEventTimerConfig = config.plugins.serienRec.splitEventTimer.value
+						addSingleTimersForEvent = config.plugins.serienRec.addSingleTimersForEvent.value
+						if (splitEventTimerConfig == "1" or (splitEventTimerConfig == "2" and addSingleTimersForEvent == "1")) and '/' in str(episode):
+							splitedSeasonEpisodeList, splitedTitleList, useTitles = self.splitEvent(episode, season, title)
+							for idx, entry in enumerate(splitedSeasonEpisodeList):
+								splitedTitle = None
 								if useTitles:
 									splitedTitle = splitedTitleList[idx]
+								alreadyExists = 0
+								if config.plugins.serienRec.selectBouquets.value and config.plugins.serienRec.preferMainBouquet.value:
+									(primary_bouquet_active, secondary_bouquet_active) = self.settings.isBouquetActive(webChannel)
+									(count_manually, count_primary_bouquet, count_secondary_bouquet) = self.countEpisodeByBouquet(entry[1], serien_fsid, entry[0], splitedTitle)
+									if count_manually >= 1 or ((secondary_bouquet_active and count_secondary_bouquet >= 1) or (primary_bouquet_active and count_primary_bouquet >= 1)):
+										alreadyExists = 1
+								else:
+									alreadyExists = self.database.getNumberOfTimers(serien_fsid, entry[0], entry[1], splitedTitle, False)
+								if alreadyExists == 0 and addToDatabase:
+									splitedTitle = "dump"
+									if useTitles:
+										splitedTitle = splitedTitleList[idx]
 
-								# Nicht vorhandene Einzelfolgen als bereits aufgenommen markieren
-								self.database.addToTimerList(serien_name, serien_fsid, entry[1], entry[1], entry[0], splitedTitle, int(time.time() - 10), "", "", 0, 1)
-								SRLogger.writeLogFilter("timerDebug", "   Für die Einzelepisode wird kein Timer mehr erstellt: %s S%sE%s - %s" % (serien_name, str(entry[0]).zfill(2), str(entry[1]).zfill(2), splitedTitle))
+									# Nicht vorhandene Einzelfolgen als bereits aufgenommen markieren
+									self.database.addToTimerList(serien_name, serien_fsid, entry[1], entry[1], entry[0], splitedTitle, int(time.time() - 10), "", "", 0, 1)
+									SRLogger.writeLogFilter("timerDebug", "   Für die Einzelepisode wird kein Timer mehr erstellt: %s S%sE%s - %s" % (serien_name, str(entry[0]).zfill(2), str(entry[1]).zfill(2), splitedTitle))
 
 				self.enableDirectoryCreation = True
 				return True
@@ -844,8 +841,9 @@ class serienRecTimer:
 				if result["result"]:
 					self.countNotActiveTimer += 1
 					# Eintrag in die Datenbank
-					self.addTimerToDB(serien_name, serien_wlid, serien_fsid, season, episode, title, start_unixtime, stbRef, webChannel, eit, addToDatabase, False)
-					self.database.addTimerConflict(dbMessage, start_unixtime, webChannel)
+					with self.database.transaction():
+						self.addTimerToDB(serien_name, serien_wlid, serien_fsid, season, episode, title, start_unixtime, stbRef, webChannel, eit, addToDatabase, False)
+						self.database.addTimerConflict(dbMessage, start_unixtime, webChannel)
 					if vomMerkzettel:
 						self.countTimerFromWishlist += 1
 						SRLogger.writeLog(
@@ -911,16 +909,43 @@ class serienRecTimer:
 
 		return result
 
+	def getBoxTimer(self, stbRef, startTime):
+		"""Returns the first timer of the box for this channel and start time."""
+		recordHandler = NavigationInstance.instance.RecordTimer
+		# The timers can be changed between two steps, by enigma2, by the user or by the update itself.
+		# The objects are part of the state, because an ID can be reused as soon as an object has been deleted.
+		timers = [(timer, timer.begin, timer.service_ref) for timer in recordHandler.timer_list + recordHandler.processed_timers if timer and timer.service_ref]
+		state = [(id(timer), begin, id(serviceRef)) for (timer, begin, serviceRef) in timers]
+		if self.boxTimerState is None or self.boxTimerState[0] != state:
+			self.boxTimerState = (state, timers)
+			self.boxTimers = {}
+			for (timer, begin, serviceRef) in timers:
+				self.boxTimers.setdefault((str(serviceRef).lower(), str(begin)), timer)
+		return self.boxTimers.get((str(stbRef).lower(), str(startTime)))
+
 	def adjustEPGtimes(self, current_time):
+		try:
+			for step in self.adjustEPGtimesStepwise(current_time):
+				yield step
+		finally:
+			# Also reached if the check is aborted. timers.xml is written once instead of once per updated timer.
+			if self.boxTimersChanged:
+				self.boxTimersChanged = False
+				try:
+					NavigationInstance.instance.RecordTimer.saveTimer()
+				except Exception as e:
+					SRLogger.writeLog("Die aktualisierten Timer konnten nicht gespeichert werden [%s]" % str(e), True)
+
+	def adjustEPGtimesStepwise(self, current_time):
 		print("[SerienRecorder] --------------- Refresh timer ---------------")
 		SRLogger.writeLog("\n---------' Aktualisiere Timer '---------\n", True)
-		recordHandler = NavigationInstance.instance.RecordTimer
 		#SRLogger.writeLog("<< Suche im EPG anhand der Uhrzeit", True)
 
 		eventsNotFound = ""
 		timers = self.database.getAllTimer(current_time)
 		for timer in timers:
 			yield
+			self.settings.refresh()
 			try:
 				(row_id, serien_name, staffel, episode, serien_title, serien_time, stbRef, webChannel, eit, active, serien_fsid) = timer
 			except ValueError:
@@ -937,14 +962,14 @@ class serienRecTimer:
 				SRLogger.writeLog("   Timer konnte nicht aktualisiert werden, der zugeordnete Box-Sender konnte nicht gefunden werden @ %s" % webChannel)
 				continue
 
-			markerType = self.database.getMarkerType(serien_fsid)
+			markerType = self.settings.getMarkerType(serien_fsid)
 			if markerType is None:
 				# Marker type not found in database => it's a movie
 				markerType = 1
 			else:
 				markerType = int(markerType)
 
-			(margin_before, margin_after) = self.database.getMargins(serien_fsid, webChannel, config.plugins.serienRec.margin_before.value, config.plugins.serienRec.margin_after.value)
+			(margin_before, margin_after) = self.settings.getMargins(serien_fsid, webChannel, config.plugins.serienRec.margin_before.value, config.plugins.serienRec.margin_after.value)
 			epg_timespan = int(STBHelpers.getEPGTimeSpan() * 60)
 			# If the transmission starts before the start time set in the timer, the getTransmission query doesn't return this transmission,
 			# so we use the configured EPG timespan to make sure the transmission is considered
@@ -965,10 +990,10 @@ class serienRecTimer:
 				new_serien_endtime = 0
 				new_serien_time_str = time.strftime("%a, %d.%m.%Y - %H:%M", time.localtime(int(new_serien_time)))
 
-			updateFromEPG = self.database.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
+			updateFromEPG = self.settings.getUpdateFromEPG(serien_fsid, config.plugins.serienRec.eventid.value)
 			title = "%s - S%sE%s - %s" % (new_serien_name, str(new_staffel).zfill(2), str(new_episode).zfill(2), new_serien_title)
 
-			(dirname, dirname_serie) = getDirname(self.database, new_serien_name, serien_fsid, new_staffel)
+			(dirname, dirname_serie) = getDirname(self.settings, new_serien_name, serien_fsid, new_staffel)
 
 			if new_serien_time > 0 and new_serien_endtime > 0:
 				start_unixtime = new_serien_time - (int(margin_before) * 60)
@@ -978,7 +1003,7 @@ class serienRecTimer:
 
 			updateFromEPGFailed = False
 			if updateFromEPG:
-				epgSeriesName = self.database.getMarkerEPGName(serien_fsid)
+				epgSeriesName = self.settings.getMarkerEPGName(serien_fsid)
 				if len(epgSeriesName) == 0 or epgSeriesName == serien_name:
 					epgSeriesName = ""
 				
@@ -1028,13 +1053,13 @@ class serienRecTimer:
 			print("[SerienRecorder] Try to modify enigma2 timer: %s [%d]" % (title, serien_time))
 			try:
 				# get VPS settings for channel
-				vpsSettings = self.database.getVPS(serien_fsid, webChannel)
+				vpsSettings = self.settings.getVPS(serien_fsid, webChannel)
 
 				# get timer series name
-				timerSeriesName = self.database.getMarkerTimerName(serien_fsid)
+				timerSeriesName = self.settings.getMarkerTimerName(serien_fsid)
 
 				# update box timer
-				self.update(recordHandler.timer_list + recordHandler.processed_timers, eit, end_unixtime, new_episode,
+				self.update(self.getBoxTimer(stbRef, serien_time), eit, end_unixtime, new_episode,
 				            new_serien_title, serien_name, serien_fsid, serien_time,
 				            new_staffel, start_unixtime, stbRef, title,
 				            dirname, channelName, vpsSettings, markerType, updateFromEPGFailed, timerSeriesName)

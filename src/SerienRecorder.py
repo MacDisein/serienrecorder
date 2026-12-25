@@ -203,9 +203,15 @@ def showCover(data, self, serien_cover_path, force_show=True):
 		else:
 			print("[SerienRecorder] Coverfile not found: %s" % serien_cover_path)
 
+def getDatabaseFileID():
+	return serienRecDataBaseFilePath, os.stat(serienRecDataBaseFilePath).st_ino
+
+# Database file (path, inode) which has already been checked since the start of enigma2
+checkedDatabase = None
+
 def initDB():
 	# type: () -> object
-	global serienRecDataBaseFilePath
+	global serienRecDataBaseFilePath, checkedDatabase
 	print("[SerienRecorder] Initializing database...")
 
 	# If database is at old default location (SerienRecorder plugin folder) we have to move the db to new default location
@@ -250,8 +256,9 @@ def initDB():
 		dbVersionMatch = False
 		dbIncompatible = False
 
-		isMalformed = database.isMalformed()
-		if isMalformed:
+		# Reading the complete database takes a long time, so check each file only once
+		alreadyChecked = (checkedDatabase == getDatabaseFileID())
+		if not alreadyChecked and database.isMalformed():
 			print("[SerienRecorder] Database is malformed")
 			SRLogger.writeLog("Die SerienRecorder Datenbank ist beschädigt - der SerienRecorder kann nicht gestartet werden.")
 			Notifications.AddPopup("Die SerienRecorder Datenbank ist beschädigt.\nDer SerienRecorder kann nicht gestartet werden!", MessageBox.TYPE_INFO, timeout=10)
@@ -299,9 +306,12 @@ def initDB():
 				Notifications.AddPopup("SerienRecorder Datenbank konnte nicht aktualisiert werden. Fehler wurden in die Logdatei geschrieben.\nSerienRecorder wurde beendet!", MessageBox.TYPE_INFO, timeout=10)
 				return False
 
-	# Analyze database for query optimizer
+	# Create missing indexes and analyze database for query optimizer
 	try:
-		database.optimize()
+		if checkedDatabase != getDatabaseFileID():
+			database.ensureIndex()
+			database.optimize()
+			checkedDatabase = getDatabaseFileID()
 	except Exception as e:
 		database.close()
 		print("[SerienRecorder] Failed to access database (%s)" % str(e))
